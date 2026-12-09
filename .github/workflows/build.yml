@@ -63,7 +63,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue)?.Source
+          if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $makensis) {
+            choco install nsis -y
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
           & $makensis /DAPP_VERSION=${{ env.APP_VERSION }} installer/windows/installer.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item "installer/windows/QuickTranslateVN_${{ env.APP_VERSION }}_x64-setup.exe" "QuickTranslateVN_${{ env.APP_VERSION }}_x64-setup.exe" -Force

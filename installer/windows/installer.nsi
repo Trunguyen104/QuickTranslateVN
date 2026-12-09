@@ -90,10 +90,15 @@ FunctionEnd
 
 Function OnBrowseVocabFile
   ${NSD_GetText} $VocabPathInput $0
-  nsDialogs::SelectFileDialog save "$0" "Markdown (*.md)|*.md|All Files (*.*)|*.*"
-  Pop $1
-  ${If} $1 != ""
-    ${NSD_SetText} $VocabPathInput "$1"
+  ${GetParent} "$0" $1
+  ${If} $1 == ""
+    StrCpy $1 "$DOCUMENTS"
+  ${EndIf}
+  nsDialogs::SelectFolderDialog "Chọn thư mục lưu sổ tay từ vựng (.md)" "$1"
+  Pop $2
+  ${If} $2 != "error"
+  ${AndIf} $2 != ""
+    ${NSD_SetText} $VocabPathInput "$2\QuickTranslateVN_Vocab.md"
   ${EndIf}
 FunctionEnd
 
@@ -144,8 +149,8 @@ Section "Install"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
   ${EndIf}
 
-  ; Persist chosen .md vocab note path into settings.json (using PowerShell for safe UTF-8 JSON)
-  nsExec::ExecToStack 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$cfgDir = Join-Path $$env:APPDATA ''QuickTranslateVN''; New-Item -ItemType Directory -Force -Path $$cfgDir | Out-Null; $$cfgPath = Join-Path $$cfgDir ''settings.json''; $$obj = @{}; if (Test-Path $$cfgPath) { try { $$obj = Get-Content $$cfgPath -Raw | ConvertFrom-Json -AsHashtable } catch { $$obj = @{} } }; if (-not $$obj.ContainsKey(''show_floating_badge'')) { $$obj[''show_floating_badge''] = $$true }; if (-not $$obj.ContainsKey(''enable_double_copy'')) { $$obj[''enable_double_copy''] = $$true }; if (-not $$obj.ContainsKey(''clean_pdf_line_breaks'')) { $$obj[''clean_pdf_line_breaks''] = $$true }; $$obj[''vocab_note_path''] = ''$VocabPath''; $$obj[''setup_completed''] = $$true; $$obj | ConvertTo-Json -Depth 4 | Set-Content -Path $$cfgPath -Encoding UTF8"'
+  ; Persist chosen .md vocab note path into settings.json (compatible with Windows PowerShell 5.1+)
+  nsExec::ExecToStack 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$cfgDir = Join-Path $$env:APPDATA ''QuickTranslateVN''; New-Item -ItemType Directory -Force -Path $$cfgDir | Out-Null; $$cfgPath = Join-Path $$cfgDir ''settings.json''; $$obj = [PSCustomObject]@{ show_floating_badge = $$true; enable_double_copy = $$true; clean_pdf_line_breaks = $$true; offline_mode = $$false; vocab_note_path = ''$VocabPath''; setup_completed = $$true; shortcut = ''Alt+Q''; ocr_shortcut = ''Alt+S'' }; if (Test-Path $$cfgPath) { try { $$cur = Get-Content $$cfgPath -Raw | ConvertFrom-Json; if ($$null -ne $$cur.show_floating_badge) { $$obj.show_floating_badge = [bool]$$cur.show_floating_badge }; if ($$null -ne $$cur.enable_double_copy) { $$obj.enable_double_copy = [bool]$$cur.enable_double_copy }; if ($$null -ne $$cur.clean_pdf_line_breaks) { $$obj.clean_pdf_line_breaks = [bool]$$cur.clean_pdf_line_breaks }; if ($$null -ne $$cur.offline_mode) { $$obj.offline_mode = [bool]$$cur.offline_mode }; if ($$cur.shortcut) { $$obj.shortcut = [string]$$cur.shortcut }; if ($$cur.ocr_shortcut) { $$obj.ocr_shortcut = [string]$$cur.ocr_shortcut } } catch {} }; $$obj | ConvertTo-Json -Depth 4 | Set-Content -Path $$cfgPath -Encoding UTF8"'
   Pop $0
   Pop $1
 SectionEnd

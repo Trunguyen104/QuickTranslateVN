@@ -23,7 +23,7 @@ jobs:
             asset_name: offline-pack-windows-x64.tar.gz
           - os: macos-latest
             asset_name: offline-pack-macos-arm64.tar.gz
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             asset_name: offline-pack-linux-x64.tar.gz
 
     runs-on: ${{ matrix.os }}
@@ -32,11 +32,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux TLS build dependencies
+      - name: Install Linux C++ build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev
+          sudo apt-get install -y build-essential pkg-config
 
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
