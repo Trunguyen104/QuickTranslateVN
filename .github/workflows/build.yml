@@ -48,7 +48,8 @@ jobs:
             libx11-dev \
             libxi-dev \
             libxtst-dev \
-            dpkg-dev
+            dpkg-dev \
+            rpm
 
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -116,7 +117,7 @@ jobs:
           ln -s /Applications dmg_stage/Applications
           hdiutil create -volname "QuickTranslateVN ${{ env.APP_VERSION }}" -srcfolder dmg_stage -ov -format UDZO "QuickTranslateVN_${{ env.APP_VERSION }}_arm64.dmg"
 
-      - name: Package Linux .deb Installer & Tarball
+      - name: Package Linux .deb, .rpm (Fedora) & Tarball
         if: runner.os == 'Linux'
         run: |
           chmod +x target/release/QuickTranslateVN
@@ -149,6 +150,36 @@ jobs:
 
           dpkg-deb --build "$DEB_DIR" "QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb"
 
+          mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cat > "$HOME/rpmbuild/SPECS/quick-translate-vn.spec" << EOF
+          %define _build_id_links none
+          AutoReqProv: no
+          Name: quick-translate-vn
+          Version: ${{ env.APP_VERSION }}
+          Release: 1
+          Summary: Ultra-lightweight system-wide instant text & screen OCR translator
+          License: MIT
+          URL: https://trunguyen104.github.io/QuickTranslateVN/
+          BuildArch: x86_64
+          Requires: gtk3, webkit2gtk4.1
+
+          %description
+          Ultra-lightweight cross-platform system-wide instant text, screen OCR translator, and Markdown vocabulary notebook.
+
+          %install
+          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/applications
+          cp ${{ github.workspace }}/target/release/QuickTranslateVN %{buildroot}/usr/bin/quick-translate-vn
+          chmod 755 %{buildroot}/usr/bin/quick-translate-vn
+          cp ${{ github.workspace }}/deb_pkg/usr/share/applications/quick-translate-vn.desktop %{buildroot}/usr/share/applications/quick-translate-vn.desktop
+
+          %files
+          /usr/bin/quick-translate-vn
+          /usr/share/applications/quick-translate-vn.desktop
+          EOF
+
+          rpmbuild -bb "$HOME/rpmbuild/SPECS/quick-translate-vn.spec"
+          cp "$HOME/rpmbuild/RPMS/x86_64/"*.rpm "QuickTranslateVN_${{ env.APP_VERSION }}_x86_64.rpm"
+
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -157,6 +188,7 @@ jobs:
             QuickTranslateVN_*_x64-setup.exe
             QuickTranslateVN_*_arm64.dmg
             QuickTranslateVN_*_amd64.deb
+            QuickTranslateVN_*_x86_64.rpm
             QuickTranslateVN-windows-x64.zip
             QuickTranslateVN-macos-arm64.tar.gz
             QuickTranslateVN-linux-x64.tar.gz
@@ -191,7 +223,8 @@ jobs:
             - **Windows 10/11:** Tải trực tiếp **`QuickTranslateVN_${{ env.APP_VERSION }}_x64-setup.exe`** và mở chạy ngay (có trình Setup Wizard chọn thư mục cài đặt, nơi lưu sổ tay từ vựng `.md` và lối tắt Desktop).
               > *Lưu ý SmartScreen:* Vì đây là dự án mã nguồn mở miễn phí chưa gắn chứng chỉ thương mại trả phí, lần đầu mở nếu Windows hiện bảng xanh *"Windows protected your PC"*, hãy bấm **More info (Thông tin thêm)** → **Run anyway (Vẫn chạy)**.
             - **macOS (Apple Silicon):** Tải **`QuickTranslateVN_${{ env.APP_VERSION }}_arm64.dmg`**, kéo vào thư mục Applications.
-            - **Linux (Ubuntu / Debian x64):** Tải **`QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb`** (`sudo apt install ./QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb`) hoặc `.tar.gz`.
+            - **Linux (Ubuntu / Debian x64):** Tải **`QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb`** (`sudo apt install ./QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb`).
+            - **Linux (Fedora / RHEL x64):** Tải **`QuickTranslateVN_${{ env.APP_VERSION }}_x86_64.rpm`** (`sudo dnf install ./QuickTranslateVN_${{ env.APP_VERSION }}_x86_64.rpm`) hoặc `.tar.gz`.
 
             ### ⌨️ Phím tắt mặc định & Sổ tay từ vựng
             - **`Alt + S`** (`Option + S`): Khoanh vùng chụp màn hình → Đọc chữ bằng OCR có sẵn của hệ điều hành → Dịch ngay.

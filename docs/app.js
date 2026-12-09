@@ -22,7 +22,13 @@
 
   const repoInfo = detectRepoInfo();
   const ua = navigator.userAgent.toLowerCase();
-  const userOs = ua.includes("mac") ? "mac" : ua.includes("linux") ? "linux" : "win";
+  const userOs = ua.includes("mac")
+    ? "mac"
+    : ua.includes("fedora") || ua.includes("rhel")
+    ? "rpm"
+    : ua.includes("linux")
+    ? "linux"
+    : "win";
 
   function buildUrlsForVersion(ver) {
     const base = `${repoInfo.repoUrl}/releases/download/v${ver}`;
@@ -31,18 +37,21 @@
       winName: `QuickTranslateVN_${ver}_x64-setup.exe`,
       macName: `QuickTranslateVN_${ver}_arm64.dmg`,
       linuxName: `QuickTranslateVN_${ver}_amd64.deb`,
+      rpmName: `QuickTranslateVN_${ver}_x86_64.rpm`,
       winUrl: `${base}/QuickTranslateVN_${ver}_x64-setup.exe`,
       macUrl: `${base}/QuickTranslateVN_${ver}_arm64.dmg`,
-      linuxUrl: `${base}/QuickTranslateVN_${ver}_amd64.deb`
+      linuxUrl: `${base}/QuickTranslateVN_${ver}_amd64.deb`,
+      rpmUrl: `${base}/QuickTranslateVN_${ver}_x86_64.rpm`
     };
   }
 
-  // Start with verified live v3.2.1 asset links so downloads ALWAYS return HTTP 200 immediately,
+  // Start with verified live v3.2.2 asset links so downloads ALWAYS return HTTP 200 immediately,
   // then auto-upgrade to newer releases as soon as GitHub Releases reports the built assets ready!
-  let activeUrls = buildUrlsForVersion("3.2.1");
+  let activeUrls = buildUrlsForVersion("3.2.2");
 
   function currentPrimaryAsset() {
     if (userOs === "mac") return { name: activeUrls.macName, url: activeUrls.macUrl };
+    if (userOs === "rpm") return { name: activeUrls.rpmName, url: activeUrls.rpmUrl };
     if (userOs === "linux") return { name: activeUrls.linuxName, url: activeUrls.linuxUrl };
     return { name: activeUrls.winName, url: activeUrls.winUrl };
   }
@@ -453,6 +462,7 @@
     const winLink = document.getElementById("osWinLink");
     const macLink = document.getElementById("osMacLink");
     const linuxLink = document.getElementById("osLinuxLink");
+    const rpmLink = document.getElementById("osRpmLink");
     const verPill = document.getElementById("versionPill");
 
     if (dlBtn) dlBtn.href = primary.url;
@@ -460,10 +470,13 @@
     if (winLink) winLink.href = activeUrls.winUrl;
     if (macLink) macLink.href = activeUrls.macUrl;
     if (linuxLink) linuxLink.href = activeUrls.linuxUrl;
+    if (rpmLink) rpmLink.href = activeUrls.rpmUrl;
     if (verPill) verPill.textContent = `v${activeUrls.ver}`;
 
     const viCta = userOs === "mac"
       ? "Tải trình cài đặt macOS (.dmg)"
+      : userOs === "rpm"
+      ? "Tải trình cài đặt Fedora (.rpm)"
       : userOs === "linux"
       ? "Tải trình cài đặt Linux (.deb)"
       : "Tải trình cài đặt Windows (.exe)";
@@ -501,6 +514,7 @@
         const winAsset = assets.find((a) => String(a.name || "").endsWith("_x64-setup.exe"));
         const macAsset = assets.find((a) => String(a.name || "").endsWith("_arm64.dmg"));
         const linuxAsset = assets.find((a) => String(a.name || "").endsWith("_amd64.deb"));
+        const rpmAsset = assets.find((a) => String(a.name || "").endsWith("_x86_64.rpm"));
         if (winAsset && winAsset.browser_download_url) {
           const ver = tag.slice(1);
           const fallback = buildUrlsForVersion(ver);
@@ -509,9 +523,11 @@
             winName: winAsset.name,
             macName: macAsset ? macAsset.name : fallback.macName,
             linuxName: linuxAsset ? linuxAsset.name : fallback.linuxName,
+            rpmName: rpmAsset ? rpmAsset.name : fallback.rpmName,
             winUrl: winAsset.browser_download_url,
             macUrl: macAsset ? macAsset.browser_download_url : fallback.macUrl,
-            linuxUrl: linuxAsset ? linuxAsset.browser_download_url : fallback.linuxUrl
+            linuxUrl: linuxAsset ? linuxAsset.browser_download_url : fallback.linuxUrl,
+            rpmUrl: rpmAsset ? rpmAsset.browser_download_url : fallback.rpmUrl
           };
           applyDownloadDom();
           break;
