@@ -58,9 +58,24 @@ pub fn resolve_vocab_note_path(configured: &str) -> Option<PathBuf> {
     default_vocab_note_path()
 }
 
-pub fn display_vocab_filename(configured: &str) -> String {
+pub fn display_vocab_short_path(configured: &str) -> String {
+    let Some(path) = resolve_vocab_note_path(configured) else {
+        return VOCAB_FILENAME.to_string();
+    };
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| VOCAB_FILENAME.to_string());
+    if let Some(parent_name) = path.parent().and_then(|p| p.file_name()) {
+        format!("{}/{}", parent_name.to_string_lossy(), file_name)
+    } else {
+        file_name
+    }
+}
+
+pub fn display_vocab_full_path(configured: &str) -> String {
     resolve_vocab_note_path(configured)
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| VOCAB_FILENAME.to_string())
 }
 
@@ -137,10 +152,12 @@ pub fn pick_vocab_note_path_dialog(current: &str, owner_hwnd: isize) -> Option<S
     #[cfg(target_os = "windows")]
     {
         use std::mem::zeroed;
-        use windows_sys::Win32::Foundation::HWND;
+        use std::ptr::null_mut;
         use windows_sys::Win32::UI::Controls::Dialogs::{
-            GetSaveFileNameW, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            GetSaveFileNameW, OFN_EXPLORER, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+            OPENFILENAMEW,
         };
+        let _ = owner_hwnd;
 
         let mut file_buf = vec![0u16; 1024];
         let initial_wide: Vec<u16> = initial.to_string_lossy().encode_utf16().collect();
@@ -168,14 +185,14 @@ pub fn pick_vocab_note_path_dialog(current: &str, owner_hwnd: isize) -> Option<S
         unsafe {
             let mut ofn: OPENFILENAMEW = zeroed();
             ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-            ofn.hwndOwner = owner_hwnd as HWND;
+            ofn.hwndOwner = null_mut();
             ofn.lpstrFilter = filter.as_ptr();
             ofn.lpstrFile = file_buf.as_mut_ptr();
             ofn.nMaxFile = file_buf.len() as u32;
             ofn.lpstrInitialDir = init_dir_wide.as_ptr();
             ofn.lpstrTitle = title.as_ptr();
             ofn.lpstrDefExt = def_ext.as_ptr();
-            ofn.Flags = OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+            ofn.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
 
             if GetSaveFileNameW(&mut ofn) != 0 {
                 let len = file_buf

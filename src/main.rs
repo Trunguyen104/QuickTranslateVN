@@ -635,11 +635,14 @@ fn main() {
                             if let Some(res) = state.last_result.as_ref() {
                                 let _ = vocab::append_vocab_note(&settings.vocab_note_path, res);
                             }
-                            let fname = vocab::display_vocab_filename(&settings.vocab_note_path);
-                            if let Ok(quoted) = serde_json::to_string(&fname) {
+                            let short_p = vocab::display_vocab_short_path(&settings.vocab_note_path);
+                            let full_p = vocab::display_vocab_full_path(&settings.vocab_note_path);
+                            if let (Ok(sq), Ok(fq)) =
+                                (serde_json::to_string(&short_p), serde_json::to_string(&full_p))
+                            {
                                 let _ = popup_webview.evaluate_script(&format!(
-                                    "window.__setBookmarked(true); window.__notifyVocabSaved({}, true);",
-                                    quoted
+                                    "window.__setBookmarked(true); window.__notifyVocabSaved({}, {}, true);",
+                                    sq, fq
                                 ));
                             }
                         }
@@ -798,12 +801,17 @@ fn main() {
                             if let Some(res) = state.last_result.as_ref() {
                                 if vocab::append_vocab_note(&settings.vocab_note_path, res).is_ok()
                                 {
-                                    let fname =
-                                        vocab::display_vocab_filename(&settings.vocab_note_path);
-                                    if let Ok(quoted) = serde_json::to_string(&fname) {
+                                    let short_p =
+                                        vocab::display_vocab_short_path(&settings.vocab_note_path);
+                                    let full_p =
+                                        vocab::display_vocab_full_path(&settings.vocab_note_path);
+                                    if let (Ok(sq), Ok(fq)) = (
+                                        serde_json::to_string(&short_p),
+                                        serde_json::to_string(&full_p),
+                                    ) {
                                         let _ = popup_webview.evaluate_script(&format!(
-                                            "window.__setBookmarked(true); window.__notifyVocabSaved({}, false);",
-                                            quoted
+                                            "window.__setBookmarked(true); window.__notifyVocabSaved({}, {}, false);",
+                                            sq, fq
                                         ));
                                     }
                                 }

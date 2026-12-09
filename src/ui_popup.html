@@ -523,10 +523,11 @@
         : "Lưu từ vựng (.md) • Chuột phải để đổi nơi lưu";
     };
 
-    window.__notifyVocabSaved = function (fileName, relocated) {
+    window.__notifyVocabSaved = function (shortPath, fullPath, relocated) {
       vocabStatus.textContent = relocated
-        ? `✓ Đã chuyển tới ${fileName}`
-        : `✓ Đã lưu vào ${fileName}`;
+        ? `✓ Chuyển tới ${shortPath}`
+        : `✓ Đã lưu: ${shortPath}`;
+      vocabStatus.title = fullPath || shortPath;
       vocabBar.classList.remove("hidden");
       notifyResize();
     };

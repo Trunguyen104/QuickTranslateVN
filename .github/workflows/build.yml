@@ -90,6 +90,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           chmod +x target/release/QuickTranslateVN
+          codesign --force --sign - target/release/QuickTranslateVN
           tar -czf QuickTranslateVN-macos-arm64.tar.gz -C target/release QuickTranslateVN
 
           APP_DIR="QuickTranslateVN.app"
@@ -112,6 +113,7 @@ jobs:
           </plist>
           EOF
 
+          codesign --force --deep --sign - "$APP_DIR"
           mkdir -p dmg_stage
           cp -R "$APP_DIR" dmg_stage/
           ln -s /Applications dmg_stage/Applications
@@ -223,6 +225,7 @@ jobs:
             - **Windows 10/11:** Tải trực tiếp **`QuickTranslateVN_${{ env.APP_VERSION }}_x64-setup.exe`** và mở chạy ngay (có trình Setup Wizard chọn thư mục cài đặt, nơi lưu sổ tay từ vựng `.md` và lối tắt Desktop).
               > *Lưu ý SmartScreen:* Vì đây là dự án mã nguồn mở miễn phí chưa gắn chứng chỉ thương mại trả phí, lần đầu mở nếu Windows hiện bảng xanh *"Windows protected your PC"*, hãy bấm **More info (Thông tin thêm)** → **Run anyway (Vẫn chạy)**.
             - **macOS (Apple Silicon):** Tải **`QuickTranslateVN_${{ env.APP_VERSION }}_arm64.dmg`**, kéo vào thư mục Applications.
+              > *Lưu ý macOS Gatekeeper:* Vì app mã nguồn mở chưa mua chứng chỉ Notarize \$99/năm của Apple, nếu macOS báo *"is damaged and can't be opened"* khi kéo từ trình duyệt, hãy mở Terminal chạy: `xattr -cr /Applications/QuickTranslateVN.app` rồi mở lại.
             - **Linux (Ubuntu / Debian x64):** Tải **`QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb`** (`sudo apt install ./QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb`).
             - **Linux (Fedora / RHEL x64):** Tải **`QuickTranslateVN_${{ env.APP_VERSION }}_x86_64.rpm`** (`sudo dnf install ./QuickTranslateVN_${{ env.APP_VERSION }}_x86_64.rpm`) hoặc `.tar.gz`.
 
