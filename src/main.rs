@@ -37,14 +37,13 @@ use crate::shortcut::format_shortcut_label;
 use crate::translator::Translator;
 use crate::tray::{TrayAction, TrayController};
 use crate::window_ext::{
-    build_overlay_window, build_setup_dialog_window, build_shortcut_dialog_window,
-    center_window_on_primary, position_window_near, POPUP_WIDTH_DIP,
+    build_overlay_window, build_shortcut_dialog_window, center_window_on_primary,
+    position_window_near, POPUP_WIDTH_DIP,
 };
 
 const BADGE_HTML: &str = include_str!("ui_badge.html");
 const POPUP_HTML: &str = include_str!("ui_popup.html");
 const SHORTCUT_HTML: &str = include_str!("ui_shortcut.html");
-const SETUP_HTML: &str = include_str!("ui_setup.html");
 #[cfg(target_os = "windows")]
 const OCR_OVERLAY_HTML: &str = include_str!("ui_ocr_overlay.html");
 
@@ -54,8 +53,6 @@ struct IpcCmd {
     height: Option<f64>,
     pinned: Option<bool>,
     shortcut: Option<String>,
-    path: Option<String>,
-    startup: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,33 +158,15 @@ fn main() {
         .build(&shortcut_win)
         .expect("failed to build shortcut recorder webview");
 
-    let setup_win = build_setup_dialog_window(&event_loop);
-    let setup_win_id = setup_win.id();
-    let setup_ipc_proxy = proxy.clone();
-    let setup_webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_html(SETUP_HTML)
-        .with_ipc_handler(move |req| {
-            let _ = setup_ipc_proxy.send_event(UserEvent::IpcMessage(req.body().to_string()));
-        })
-        .build(&setup_win)
-        .expect("failed to build setup dialog webview");
+    #[cfg(target_os = "windows")]
+    let popup_hwnd = {
+        use tao::platform::windows::WindowExtWindows;
+        popup_win.hwnd()
+    };
+    #[cfg(not(target_os = "windows"))]
+    let popup_hwnd = 0isize;
 
-    let force_setup = std::env::args().any(|a| a == "--setup");
-    if force_setup || !settings.setup_completed {
-        let cur_vocab = vocab::resolve_vocab_note_path(&settings.vocab_note_path)
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if let Ok(path_json) = serde_json::to_string(&cur_vocab) {
-            let _ = setup_webview.evaluate_script(&format!(
-                "window.__setSetupState({}, {});",
-                path_json,
-                AppSettings::is_startup_enabled()
-            ));
-        }
-        center_window_on_primary(&setup_win);
-        setup_win.set_visible(true);
-        setup_win.set_focus();
-    }
+    let picking_vocab_path = Arc::new(AtomicBool::new(false));
 
     let switches = Arc::new(HookSwitches {
         enable_badge: AtomicBool::new(settings.show_floating_badge),
@@ -235,12 +214,13 @@ fn main() {
                         let _ = vocab::open_vocab_note_in_os(&settings.vocab_note_path);
                     }
                     TrayAction::ChangeVocabPath => {
-                        if let Some(chosen) = vocab::pick_vocab_note_path_dialog(&settings.vocab_note_path) {
-                            settings.vocab_note_path = chosen;
-                            settings.setup_completed = true;
-                            settings.save();
-                            let _ = vocab::ensure_vocab_file_exists(&settings.vocab_note_path);
-                        }
+                        spawn_vocab_path_picker(
+                            settings.vocab_note_path.clone(),
+                            0,
+                            false,
+                            &picking_vocab_path,
+                            &proxy,
+                        );
                     }
                     TrayAction::OpenOcrShortcutRecorder
                     | TrayAction::OpenSelectionShortcutRecorder => {
@@ -348,18 +328,6 @@ fn main() {
                 shortcut_win.set_visible(false);
                 state.recorder_target = None;
                 tray_ctrl.refresh_hotkeys(&settings);
-            }
-
-            Event::WindowEvent {
-                window_id,
-                event: WindowEvent::CloseRequested,
-                ..
-            } if window_id == setup_win_id => {
-                setup_win.set_visible(false);
-                if !settings.setup_completed {
-                    settings.setup_completed = true;
-                    settings.save();
-                }
             }
 
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
@@ -527,7 +495,11 @@ fn main() {
                 UserEvent::ExternalClick => {
                     badge_win.set_visible(false);
                     state.badge_hide_deadline = None;
-                    if !state.is_pinned && !state.downloading_offline && popup_win.is_visible() {
+                    if !state.is_pinned
+                        && !state.downloading_offline
+                        && !picking_vocab_path.load(Ordering::Relaxed)
+                        && popup_win.is_visible()
+                    {
                         popup_win.set_visible(false);
                         trim_idle_memory();
                     }
@@ -647,6 +619,30 @@ fn main() {
                                 .evaluate_script(&format!("window.__renderError({});", quoted));
                         }
                         popup_win.set_visible(true);
+                    }
+                }
+
+                UserEvent::VocabPathPicked {
+                    chosen_path,
+                    from_popup,
+                } => {
+                    if let Some(chosen) = chosen_path {
+                        let _ = vocab::relocate_vocab_file(&settings.vocab_note_path, &chosen);
+                        settings.vocab_note_path = chosen;
+                        settings.save();
+
+                        if from_popup {
+                            if let Some(res) = state.last_result.as_ref() {
+                                let _ = vocab::append_vocab_note(&settings.vocab_note_path, res);
+                            }
+                            let fname = vocab::display_vocab_filename(&settings.vocab_note_path);
+                            if let Ok(quoted) = serde_json::to_string(&fname) {
+                                let _ = popup_webview.evaluate_script(&format!(
+                                    "window.__setBookmarked(true); window.__notifyVocabSaved({}, true);",
+                                    quoted
+                                ));
+                            }
+                        }
                     }
                 }
 
@@ -800,35 +796,30 @@ fn main() {
                         }
                         "save_note" => {
                             if let Some(res) = state.last_result.as_ref() {
-                                if vocab::append_vocab_note(&settings.vocab_note_path, res).is_ok() {
-                                    let _ = popup_webview
-                                        .evaluate_script("window.__setBookmarked(true);");
+                                if vocab::append_vocab_note(&settings.vocab_note_path, res).is_ok()
+                                {
+                                    let fname =
+                                        vocab::display_vocab_filename(&settings.vocab_note_path);
+                                    if let Ok(quoted) = serde_json::to_string(&fname) {
+                                        let _ = popup_webview.evaluate_script(&format!(
+                                            "window.__setBookmarked(true); window.__notifyVocabSaved({}, false);",
+                                            quoted
+                                        ));
+                                    }
                                 }
                             }
                         }
-                        "setup_browse" => {
-                            let cur = msg.path.as_deref().unwrap_or(&settings.vocab_note_path);
-                            if let Some(chosen) = vocab::pick_vocab_note_path_dialog(cur) {
-                                if let Ok(quoted) = serde_json::to_string(&chosen) {
-                                    let _ = setup_webview.evaluate_script(&format!(
-                                        "window.__setSetupPath({});",
-                                        quoted
-                                    ));
-                                }
-                            }
+                        "open_vocab" => {
+                            let _ = vocab::open_vocab_note_in_os(&settings.vocab_note_path);
                         }
-                        "setup_save" => {
-                            if let Some(p) = msg.path {
-                                settings.vocab_note_path = p.trim().to_string();
-                            }
-                            if let Some(st) = msg.startup {
-                                AppSettings::set_startup_enabled(st);
-                                tray_ctrl.item_startup.set_checked(st);
-                            }
-                            settings.setup_completed = true;
-                            settings.save();
-                            let _ = vocab::ensure_vocab_file_exists(&settings.vocab_note_path);
-                            setup_win.set_visible(false);
+                        "change_vocab_path" => {
+                            spawn_vocab_path_picker(
+                                settings.vocab_note_path.clone(),
+                                popup_hwnd,
+                                true,
+                                &picking_vocab_path,
+                                &proxy,
+                            );
                         }
                         "copy" => {
                             if !state.translated_text.is_empty() {
@@ -871,6 +862,31 @@ fn main() {
             _ => {}
         }
     });
+}
+
+fn spawn_vocab_path_picker(
+    current_path: String,
+    owner_hwnd: isize,
+    from_popup: bool,
+    picking_flag: &Arc<AtomicBool>,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    if picking_flag.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let flag = picking_flag.clone();
+    let prx = proxy.clone();
+    std::thread::Builder::new()
+        .name("qtvn-vocab-picker".into())
+        .spawn(move || {
+            let chosen = vocab::pick_vocab_note_path_dialog(&current_path, owner_hwnd);
+            flag.store(false, Ordering::SeqCst);
+            let _ = prx.send_event(UserEvent::VocabPathPicked {
+                chosen_path: chosen,
+                from_popup,
+            });
+        })
+        .ok();
 }
 
 fn warm_up_offline_async(translator: &Arc<Translator>) {

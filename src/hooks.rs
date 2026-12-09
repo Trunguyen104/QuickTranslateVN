@@ -44,6 +44,10 @@ pub enum UserEvent {
         cancelled: bool,
         message: String,
     },
+    VocabPathPicked {
+        chosen_path: Option<String>,
+        from_popup: bool,
+    },
     IpcMessage(String),
 }
 

@@ -1,4 +1,6 @@
-//! Concise Markdown vocabulary notebook (`QuickTranslateVN_Vocab.md`) with user-configurable path.
+//! Concise Markdown vocabulary notebook (`QuickTranslateVN_Vocab.md`).
+//! Defaults to the application's own installation folder (`<app_dir>/QuickTranslateVN_Vocab.md`),
+//! with seamless relocation from the Popup UI or System Tray.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -11,19 +13,33 @@ use std::os::windows::process::CommandExt;
 use crate::platform::app_config_dir;
 use crate::translator::TranslationResult;
 
-const VOCAB_FILENAME: &str = "QuickTranslateVN_Vocab.md";
+pub const VOCAB_FILENAME: &str = "QuickTranslateVN_Vocab.md";
 const VOCAB_HEADER: &str = "# 📒 Sổ Tay Từ Vựng — QuickTranslateVN\n\n> Ghi chú nhanh các từ và cụm từ đã tra (tự động lưu ngắn gọn theo ngày).\n";
 
-/// Returns default `Documents/QuickTranslateVN_Vocab.md` if available, falling back to `app_config_dir()`.
-pub fn default_vocab_note_path() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    let docs_dir = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents"));
-    #[cfg(not(target_os = "windows"))]
-    let docs_dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents"));
+/// Checks if a directory can hold user files (handles read-only system dirs like `/usr/bin` or `C:\Program Files`).
+fn is_dir_writable(dir: &Path) -> bool {
+    let existing = dir.join(VOCAB_FILENAME);
+    if existing.is_file() {
+        return OpenOptions::new().append(true).open(&existing).is_ok();
+    }
+    let probe = dir.join(".qtvn_write_probe.tmp");
+    match OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
 
-    if let Some(docs) = docs_dir {
-        if docs.is_dir() {
-            return Some(docs.join(VOCAB_FILENAME));
+/// Returns `<app_exe_dir>/QuickTranslateVN_Vocab.md` when writable (standard per-user install or portable folder),
+/// falling back to `app_config_dir()` only if installed inside a read-only system directory.
+pub fn default_vocab_note_path() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if is_dir_writable(exe_dir) {
+                return Some(exe_dir.join(VOCAB_FILENAME));
+            }
         }
     }
     app_config_dir().map(|d| d.join(VOCAB_FILENAME))
@@ -42,6 +58,12 @@ pub fn resolve_vocab_note_path(configured: &str) -> Option<PathBuf> {
     default_vocab_note_path()
 }
 
+pub fn display_vocab_filename(configured: &str) -> String {
+    resolve_vocab_note_path(configured)
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_else(|| VOCAB_FILENAME.to_string())
+}
+
 pub fn ensure_vocab_file_exists(configured: &str) -> Result<PathBuf, String> {
     let path = resolve_vocab_note_path(configured)
         .ok_or_else(|| "Không xác định được thư mục lưu sổ tay từ vựng".to_string())?;
@@ -57,6 +79,26 @@ fn ensure_vocab_file_at(path: &Path) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| format!("Lỗi tạo thư mục: {}", e))?;
     }
     fs::write(path, VOCAB_HEADER).map_err(|e| format!("Không thể tạo file Markdown: {}", e))
+}
+
+/// Migrates existing vocabulary entries when the user picks a new `.md` location (if the new file doesn't exist yet).
+pub fn relocate_vocab_file(old_configured: &str, new_path_str: &str) -> Result<PathBuf, String> {
+    let old_opt = resolve_vocab_note_path(old_configured);
+    let new_path = resolve_vocab_note_path(new_path_str)
+        .ok_or_else(|| "Đường dẫn mới không hợp lệ".to_string())?;
+
+    if let Some(parent) = new_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Lỗi tạo thư mục: {}", e))?;
+    }
+
+    if let Some(old_path) = old_opt {
+        if old_path != new_path && old_path.is_file() && !new_path.exists() {
+            let _ = fs::copy(&old_path, &new_path);
+        }
+    }
+
+    ensure_vocab_file_at(&new_path)?;
+    Ok(new_path)
 }
 
 /// Opens the Markdown vocabulary notebook using the OS default application.
@@ -89,13 +131,13 @@ pub fn open_vocab_note_in_os(configured: &str) -> Result<(), String> {
 }
 
 /// Opens a native OS "Save As" dialog for selecting the `.md` vocabulary note file location.
-pub fn pick_vocab_note_path_dialog(current: &str) -> Option<String> {
+pub fn pick_vocab_note_path_dialog(current: &str, owner_hwnd: isize) -> Option<String> {
     let initial = resolve_vocab_note_path(current).unwrap_or_else(|| PathBuf::from(VOCAB_FILENAME));
 
     #[cfg(target_os = "windows")]
     {
         use std::mem::zeroed;
-        use std::ptr::null_mut;
+        use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::UI::Controls::Dialogs::{
             GetSaveFileNameW, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
         };
@@ -126,7 +168,7 @@ pub fn pick_vocab_note_path_dialog(current: &str) -> Option<String> {
         unsafe {
             let mut ofn: OPENFILENAMEW = zeroed();
             ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-            ofn.hwndOwner = null_mut();
+            ofn.hwndOwner = owner_hwnd as HWND;
             ofn.lpstrFilter = filter.as_ptr();
             ofn.lpstrFile = file_buf.as_mut_ptr();
             ofn.nMaxFile = file_buf.len() as u32;
@@ -153,6 +195,7 @@ pub fn pick_vocab_note_path_dialog(current: &str) -> Option<String> {
 
     #[cfg(target_os = "macos")]
     {
+        let _ = owner_hwnd;
         let dir = initial
             .parent()
             .map(|p| p.to_string_lossy().to_string())
@@ -181,6 +224,7 @@ pub fn pick_vocab_note_path_dialog(current: &str) -> Option<String> {
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
+        let _ = owner_hwnd;
         let out = Command::new("zenity")
             .args([
                 "--file-selection",
@@ -360,6 +404,15 @@ fn today_ymd() -> String {
 mod tests {
     use super::*;
     use crate::translator::DictEntry;
+
+    #[test]
+    fn default_vocab_path_uses_app_directory() {
+        let resolved = resolve_vocab_note_path("").expect("should resolve default vocab path");
+        assert_eq!(
+            resolved.file_name().and_then(|s| s.to_str()),
+            Some(VOCAB_FILENAME)
+        );
+    }
 
     #[test]
     fn saves_concise_markdown_and_deduplicates() {

@@ -202,6 +202,50 @@
     font-weight: 600;
   }
 
+  .vocab-bar {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid #f1f5f9;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: #64748b;
+    user-select: none;
+  }
+
+  .vocab-status {
+    color: #15803d;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .vocab-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .vocab-link {
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: #2563eb;
+    font-size: 11px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .vocab-link:hover {
+    text-decoration: underline;
+    color: #1d4ed8;
+  }
+
   .dl-panel {
     display: flex;
     flex-direction: column;
@@ -273,7 +317,7 @@
           <button type="button" class="icon-btn" id="btnSpeak" title="Nghe phát âm">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5H4.8L8.2 2.8V11.2L4.8 8.5H2Z"/><path d="M10.2 4.8C11.2 5.8 11.2 8.2 10.2 9.2"/><path d="M11.8 3.2C13.5 5 13.5 9 11.8 10.8"/></svg>
           </button>
-          <button type="button" class="icon-btn" id="btnBookmark" title="Lưu vào sổ tay từ vựng (.md)">
+          <button type="button" class="icon-btn" id="btnBookmark" title="Lưu từ vựng (.md) • Chuột phải để đổi nơi lưu">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2.5C3.5 2 3.9 1.5 4.5 1.5H9.5C10.1 1.5 10.5 2 10.5 2.5V12.5L7 10.2L3.5 12.5V2.5Z"/></svg>
           </button>
           <button type="button" class="icon-btn" id="btnReplace" title="Thay thế trực tiếp đoạn đang chọn bằng bản dịch">
@@ -305,6 +349,14 @@
         </div>
         <div id="dictDivider" class="divider hidden"></div>
         <div id="panelDict" class="dict hidden"></div>
+        <div id="vocabBar" class="vocab-bar hidden">
+          <span id="vocabStatus" class="vocab-status">✓ Đã lưu từ vựng</span>
+          <div class="vocab-actions">
+            <button type="button" class="vocab-link" id="btnOpenVocab">Mở file</button>
+            <span>·</span>
+            <button type="button" class="vocab-link" id="btnChangeVocab">Đổi nơi lưu...</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -328,6 +380,8 @@
     const dlNumbers = document.getElementById("dlNumbers");
     const dictDivider = document.getElementById("dictDivider");
     const panelDict = document.getElementById("panelDict");
+    const vocabBar = document.getElementById("vocabBar");
+    const vocabStatus = document.getElementById("vocabStatus");
     const svgCopyNormal = document.getElementById("svgCopyNormal");
     const svgCopyDone = document.getElementById("svgCopyDone");
 
@@ -343,7 +397,6 @@
 
     function setTranslationToolbar(isOffline) {
       btnSwap.disabled = false;
-      // Offline mode omits pronunciation (TTS) completely per design
       btnSpeak.classList.toggle("hidden", Boolean(isOffline));
       btnBookmark.classList.remove("hidden");
       btnReplace.classList.remove("hidden");
@@ -364,6 +417,16 @@
     btnBookmark.addEventListener("click", () => {
       btnBookmark.classList.add("bookmarked");
       send({ cmd: "save_note" });
+    });
+    btnBookmark.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      send({ cmd: "change_vocab_path" });
+    });
+    document.getElementById("btnOpenVocab").addEventListener("click", () => {
+      send({ cmd: "open_vocab" });
+    });
+    document.getElementById("btnChangeVocab").addEventListener("click", () => {
+      send({ cmd: "change_vocab_path" });
     });
     btnReplace.addEventListener("click", () => send({ cmd: "replace" }));
 
@@ -396,6 +459,7 @@
       }
       setTranslationToolbar(isOffline);
       btnBookmark.classList.remove("bookmarked");
+      vocabBar.classList.add("hidden");
       txtSpeed.textContent = isOffline ? "offline" : "";
       txtPhonetic.classList.add("hidden");
       dictDivider.classList.add("hidden");
@@ -410,6 +474,7 @@
 
     window.__renderResult = function (data) {
       setTranslationToolbar(data.is_offline);
+      vocabBar.classList.add("hidden");
       btnSwap.innerHTML = `${data.source_lang.toUpperCase()} → ${data.target_lang.toUpperCase()} &nbsp;⇄`;
       if (data.is_offline) {
         txtSpeed.textContent = data.from_cache ? "offline • cache" : `offline • ${data.elapsed_ms}ms`;
@@ -453,7 +518,17 @@
 
     window.__setBookmarked = function (saved) {
       btnBookmark.classList.toggle("bookmarked", Boolean(saved));
-      btnBookmark.title = saved ? "Đã lưu vào sổ tay từ vựng (.md)" : "Lưu vào sổ tay từ vựng (.md)";
+      btnBookmark.title = saved
+        ? "Đã lưu vào sổ tay (.md) • Chuột phải để đổi nơi lưu"
+        : "Lưu từ vựng (.md) • Chuột phải để đổi nơi lưu";
+    };
+
+    window.__notifyVocabSaved = function (fileName, relocated) {
+      vocabStatus.textContent = relocated
+        ? `✓ Đã chuyển tới ${fileName}`
+        : `✓ Đã lưu vào ${fileName}`;
+      vocabBar.classList.remove("hidden");
+      notifyResize();
     };
 
     window.__renderDownloadProgress = function (pct, dlMb, totalMb, statusText) {
@@ -468,6 +543,7 @@
       txtPhonetic.classList.add("hidden");
       dictDivider.classList.add("hidden");
       panelDict.classList.add("hidden");
+      vocabBar.classList.add("hidden");
       txtTranslated.classList.add("hidden");
 
       panelDownload.classList.remove("hidden");
@@ -494,6 +570,7 @@
       txtPhonetic.classList.add("hidden");
       dictDivider.classList.add("hidden");
       panelDict.classList.add("hidden");
+      vocabBar.classList.add("hidden");
 
       txtTranslated.className = "translated success";
       txtTranslated.textContent = `✓ ${msg}`;
@@ -506,6 +583,7 @@
       txtPhonetic.classList.add("hidden");
       dictDivider.classList.add("hidden");
       panelDict.classList.add("hidden");
+      vocabBar.classList.add("hidden");
       btnSpeak.classList.add("hidden");
       btnBookmark.classList.add("hidden");
       txtTranslated.className = "translated error";

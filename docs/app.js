@@ -37,9 +37,9 @@
     };
   }
 
-  // Start with verified live v3.2.0 asset links so downloads ALWAYS return HTTP 200 immediately,
-  // then auto-upgrade to v3.2.1+ as soon as GitHub Releases reports the built assets ready!
-  let activeUrls = buildUrlsForVersion("3.2.0");
+  // Start with verified live v3.2.1 asset links so downloads ALWAYS return HTTP 200 immediately,
+  // then auto-upgrade to newer releases as soon as GitHub Releases reports the built assets ready!
+  let activeUrls = buildUrlsForVersion("3.2.1");
 
   function currentPrimaryAsset() {
     if (userOs === "mac") return { name: activeUrls.macName, url: activeUrls.macUrl };
@@ -416,7 +416,7 @@
       f3_title: "In-Place Replace",
       f3_desc: "Insert translated text straight into Word, Gmail, Slack, or VS Code.",
       f4_title: "Markdown Vocab Note",
-      f4_desc: "Bookmark words into a concise .md file at your chosen setup path.",
+      f4_desc: "Saves a concise .md file right in your app folder; relocate anytime from the popup.",
       f5_title: "Online & Offline EN ↔ VI",
       f5_desc: "Phonetics & dictionary online; optional GitHub Offline Pack on demand.",
       f6_title: "Zero Focus Steal",
@@ -430,7 +430,7 @@
       priv_desc: "Zero Telemetry • Zero History • Direct HTTPS or 100% local in Offline mode.",
       inst_title: "Quick Install",
       inst_c1_title: "Installer (.exe / .dmg / .deb)",
-      inst_c1_desc: "Download and run the native installer with a Setup Wizard for your <code>.md</code> vocab path.",
+      inst_c1_desc: "Download and run the native installer — your <code>.md</code> vocab file lives right in the app folder.",
       inst_smartscreen_note: "💡 <strong>Windows SmartScreen:</strong> Click <strong>More info</strong> → <strong>Run anyway</strong> on first launch.",
       inst_c1_btn: `Download ${currentPrimaryAsset().name}`,
       inst_c2_title: "Build with Cargo (Rust)",

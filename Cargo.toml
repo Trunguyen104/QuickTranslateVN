@@ -1,6 +1,6 @@
 [package]
 name = "quick-translate-vn"
-version = "3.2.1"
+version = "3.2.2"
 edition = "2021"
 authors = ["Trunguyen104"]
 description = "Ultra-lightweight cross-platform system-wide instant text & screen OCR translator"

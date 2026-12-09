@@ -53,17 +53,6 @@ pub fn build_shortcut_dialog_window(event_loop: &EventLoopWindowTarget<UserEvent
         .expect("failed to build shortcut recorder window")
 }
 
-pub fn build_setup_dialog_window(event_loop: &EventLoopWindowTarget<UserEvent>) -> Window {
-    WindowBuilder::new()
-        .with_title("QuickTranslateVN — Thiết lập Sổ tay từ vựng (.md)")
-        .with_inner_size(LogicalSize::new(436.0, 290.0))
-        .with_resizable(false)
-        .with_always_on_top(true)
-        .with_visible(false)
-        .build(event_loop)
-        .expect("failed to build setup dialog window")
-}
-
 pub fn center_window_on_primary(window: &Window) {
     if let Some(mon) = window
         .current_monitor()

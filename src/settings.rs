@@ -24,8 +24,6 @@ pub struct AppSettings {
     pub offline_mode: bool,
     #[serde(default)]
     pub vocab_note_path: String,
-    #[serde(default)]
-    pub setup_completed: bool,
     #[serde(default = "default_shortcut")]
     pub shortcut: String,
     #[serde(default = "default_ocr_shortcut")]
@@ -40,7 +38,6 @@ impl Default for AppSettings {
             clean_pdf_line_breaks: true,
             offline_mode: false,
             vocab_note_path: String::new(),
-            setup_completed: false,
             shortcut: default_shortcut(),
             ocr_shortcut: default_ocr_shortcut(),
         }
