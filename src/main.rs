@@ -19,7 +19,7 @@ mod vocab;
 mod window_ext;
 
 use arboard::Clipboard;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,13 +41,14 @@ use crate::shortcut::format_shortcut_label;
 use crate::translator::Translator;
 use crate::tray::{TrayAction, TrayController};
 use crate::window_ext::{
-    build_overlay_window, build_shortcut_dialog_window, center_window_on_primary,
-    position_window_near, POPUP_WIDTH_DIP,
+    build_control_panel_window, build_overlay_window, build_shortcut_dialog_window,
+    center_window_on_primary, position_window_near, POPUP_WIDTH_DIP,
 };
 
 const BADGE_HTML: &str = include_str!("ui_badge.html");
 const POPUP_HTML: &str = include_str!("ui_popup.html");
 const SHORTCUT_HTML: &str = include_str!("ui_shortcut.html");
+const PANEL_HTML: &str = include_str!("ui_panel.html");
 #[cfg(target_os = "windows")]
 const OCR_OVERLAY_HTML: &str = include_str!("ui_ocr_overlay.html");
 
@@ -57,6 +58,24 @@ struct IpcCmd {
     height: Option<f64>,
     pinned: Option<bool>,
     shortcut: Option<String>,
+    enabled: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct PanelStatePayload {
+    env_label: String,
+    tray_status: String,
+    ocr_shortcut: String,
+    sel_shortcut: String,
+    offline_mode: bool,
+    offline_pack_installed: bool,
+    is_linux_wayland: bool,
+    linux_auto_shortcuts: bool,
+    show_floating_badge: bool,
+    enable_double_copy: bool,
+    startup_enabled: bool,
+    vocab_short_path: String,
+    vocab_full_path: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,7 +110,10 @@ fn show_popup(popup_win: &tao::window::Window, state: &mut AppState) {
 
 #[cfg(not(target_os = "windows"))]
 enum CliDispatch {
-    Continue(Option<UserEvent>),
+    Continue {
+        startup_action: Option<UserEvent>,
+        background: bool,
+    },
     ExitNow,
 }
 
@@ -99,7 +121,13 @@ enum CliDispatch {
 fn handle_cli_args() -> CliDispatch {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        return CliDispatch::Continue(None);
+        if platform::try_send_ipc_command("SHOW_PANEL") {
+            return CliDispatch::ExitNow;
+        }
+        return CliDispatch::Continue {
+            startup_action: None,
+            background: false,
+        };
     }
 
     for arg in &args {
@@ -112,6 +140,8 @@ Options:\n  \
   --ocr                    Trigger screen region OCR & translate\n  \
   --translate              Translate currently selected text\n  \
   --translate-clipboard    Translate current clipboard text\n  \
+  --panel                  Open QuickTranslateVN Control & Status Panel\n  \
+  --background             Start silently in background (used by autostart)\n  \
   --open-vocab             Open Markdown vocabulary notebook (.md)\n  \
   --quit                   Stop running QuickTranslateVN instance\n  \
   --register-shortcuts     Register Alt+S / Alt+Q with Linux DE/WM config\n  \
@@ -155,13 +185,29 @@ Options:\n  \
     }
 
     let first = args[0].as_str();
+    if first == "--background" {
+        if platform::try_send_ipc_command("PING") {
+            return CliDispatch::ExitNow;
+        }
+        return CliDispatch::Continue {
+            startup_action: None,
+            background: true,
+        };
+    }
+
     let (ipc_cmd, startup_ev) = match first {
         "--ocr" => ("OCR", Some(UserEvent::HotkeyOcr)),
         "--translate" => ("TRANSLATE", Some(UserEvent::HotkeyTranslate)),
         "--translate-clipboard" => ("CLIPBOARD", Some(UserEvent::TranslateClipboard)),
+        "--panel" | "--settings" => ("SHOW_PANEL", Some(UserEvent::ShowControlPanel)),
         "--open-vocab" => ("OPEN_VOCAB", Some(UserEvent::OpenVocab)),
         "--quit" => ("QUIT", None),
-        _ => return CliDispatch::Continue(None),
+        _ => {
+            return CliDispatch::Continue {
+                startup_action: None,
+                background: false,
+            }
+        }
     };
 
     if platform::try_send_ipc_command(ipc_cmd) {
@@ -172,13 +218,19 @@ Options:\n  \
         return CliDispatch::ExitNow;
     }
 
-    CliDispatch::Continue(startup_ev)
+    CliDispatch::Continue {
+        startup_action: startup_ev,
+        background: false,
+    }
 }
 
 fn main() {
     #[cfg(not(target_os = "windows"))]
-    let mut startup_action = match handle_cli_args() {
-        CliDispatch::Continue(ev) => ev,
+    let (mut startup_action, launch_background) = match handle_cli_args() {
+        CliDispatch::Continue {
+            startup_action,
+            background,
+        } => (startup_action, background),
         CliDispatch::ExitNow => return,
     };
 
@@ -306,6 +358,19 @@ fn main() {
     )
     .expect("failed to build shortcut recorder webview");
 
+    let panel_win = build_control_panel_window(&event_loop);
+    let panel_win_id = panel_win.id();
+    let panel_ipc_proxy = proxy.clone();
+    let panel_webview = build_webview_for_window(
+        WebViewBuilder::new_with_web_context(&mut web_context)
+            .with_html(PANEL_HTML)
+            .with_ipc_handler(move |req| {
+                let _ = panel_ipc_proxy.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            }),
+        &panel_win,
+    )
+    .expect("failed to build control panel webview");
+
     #[cfg(target_os = "windows")]
     let popup_hwnd = {
         use tao::platform::windows::WindowExtWindows;
@@ -355,6 +420,9 @@ fn main() {
         if let Ok(menu_ev) = MenuEvent::receiver().try_recv() {
             if let Some(action) = tray_ctrl.map_menu_click(&menu_ev.id) {
                 match action {
+                    TrayAction::ShowControlPanel => {
+                        open_control_panel(&panel_win, &panel_webview, &settings, &tray_ctrl);
+                    }
                     TrayAction::TriggerOcrNow => {
                         let _ = proxy.send_event(UserEvent::HotkeyOcr);
                     }
@@ -377,79 +445,34 @@ fn main() {
                         } else {
                             RecorderTarget::Selection
                         };
-                        state.recorder_target = Some(target);
-                        tray_ctrl.suspend_hotkeys();
-
-                        let cur_spec = match target {
-                            RecorderTarget::Ocr => &settings.ocr_shortcut,
-                            RecorderTarget::Selection => &settings.shortcut,
-                        };
-                        if let Ok(js_str) = serde_json::to_string(&format_shortcut_label(cur_spec))
-                        {
-                            let _ = shortcut_webview.evaluate_script(&format!(
-                                "window.__setInitialShortcut({});",
-                                js_str
-                            ));
-                        }
-                        center_window_on_primary(&shortcut_win);
-                        shortcut_win.set_visible(true);
-                        shortcut_win.set_focus();
+                        open_shortcut_recorder(
+                            target,
+                            &settings,
+                            &mut state,
+                            &tray_ctrl,
+                            &shortcut_webview,
+                            &shortcut_win,
+                        );
                     }
                     TrayAction::ResetShortcuts => {
-                        settings.ocr_shortcut = "Alt+S".to_string();
-                        settings.shortcut = "Alt+Q".to_string();
-                        settings.save();
-                        tray_ctrl.refresh_hotkeys(&settings);
-                        #[cfg(target_os = "linux")]
-                        if linux_portal::is_wayland()
-                            && settings.linux_auto_shortcuts
-                            && !portal_hotkeys_active.load(Ordering::Relaxed)
-                        {
-                            let ocr_sc = settings.ocr_shortcut.clone();
-                            let sel_sc = settings.shortcut.clone();
-                            std::thread::spawn(move || {
-                                let _ = linux_shortcuts::sync_de_shortcuts(&ocr_sc, &sel_sc);
-                            });
-                        }
+                        reset_shortcuts(
+                            &mut settings,
+                            &mut tray_ctrl,
+                            #[cfg(target_os = "linux")]
+                            &portal_hotkeys_active,
+                        );
                     }
                     TrayAction::ToggleOffline(enabled) => {
-                        if enabled {
-                            if offline::is_offline_pack_installed() {
-                                settings.offline_mode = true;
-                                settings.save();
-                                tray_ctrl.refresh_offline_label(true);
-                                tray_ctrl.refresh_hotkeys(&settings);
-                                warm_up_offline_async(&translator);
-                            } else if !state.downloading_offline {
-                                // Only download from GitHub when user opts into Offline mode
-                                state.downloading_offline = true;
-                                let cancel_flag = Arc::new(AtomicBool::new(false));
-                                state.download_cancel_flag = Some(cancel_flag.clone());
-
-                                let anchor = get_cursor_physical_pos();
-                                state.popup_anchor = anchor;
-                                let _ = popup_webview.evaluate_script(
-                                    "window.__renderDownloadProgress(0, 0, 0, 'Đang kết nối GitHub Releases...');",
-                                );
-                                popup_win.set_inner_size(LogicalSize::new(POPUP_WIDTH_DIP, 118.0));
-                                position_window_near(&popup_win, anchor.0, anchor.1, 8.0, 14.0);
-                                show_popup(&popup_win, &mut state);
-
-                                offline::spawn_github_pack_downloader(proxy.clone(), cancel_flag);
-                            } else {
-                                show_popup(&popup_win, &mut state);
-                            }
-                        } else {
-                            if let Some(flag) = state.download_cancel_flag.take() {
-                                flag.store(true, Ordering::SeqCst);
-                            }
-                            state.downloading_offline = false;
-                            settings.offline_mode = false;
-                            settings.save();
-                            translator.offline.shutdown_now();
-                            trim_idle_memory();
-                            tray_ctrl.refresh_hotkeys(&settings);
-                        }
+                        toggle_offline_mode(
+                            enabled,
+                            &mut settings,
+                            &mut state,
+                            &mut tray_ctrl,
+                            &translator,
+                            &popup_webview,
+                            &popup_win,
+                            &proxy,
+                        );
                     }
                     TrayAction::ToggleBadge(enabled) => {
                         settings.show_floating_badge = enabled;
@@ -468,17 +491,7 @@ fn main() {
                     }
                     #[cfg(target_os = "linux")]
                     TrayAction::ToggleLinuxAutoShortcuts(enabled) => {
-                        settings.linux_auto_shortcuts = enabled;
-                        settings.save();
-                        let ocr_sc = settings.ocr_shortcut.clone();
-                        let sel_sc = settings.shortcut.clone();
-                        std::thread::spawn(move || {
-                            if enabled {
-                                let _ = linux_shortcuts::sync_de_shortcuts(&ocr_sc, &sel_sc);
-                            } else {
-                                let _ = linux_shortcuts::remove_de_shortcuts();
-                            }
-                        });
+                        toggle_linux_auto_shortcuts(enabled, &mut settings);
                     }
                     TrayAction::Quit => {
                         if let Some(flag) = state.download_cancel_flag.take() {
@@ -488,6 +501,9 @@ fn main() {
                         *control_flow = ControlFlow::Exit;
                         return;
                     }
+                }
+                if panel_win.is_visible() {
+                    push_panel_state(&panel_webview, &settings, &tray_ctrl);
                 }
             }
         }
@@ -501,6 +517,28 @@ fn main() {
                         std::thread::sleep(Duration::from_millis(180));
                         let _ = prx.send_event(ev);
                     });
+                } else {
+                    #[cfg(target_os = "linux")]
+                    if !launch_background {
+                        let ocr_lbl = format_shortcut_label(&settings.ocr_shortcut);
+                        let sel_lbl = format_shortcut_label(&settings.shortcut);
+                        let tray_built = tray_ctrl.has_tray_icon();
+                        let prx = proxy.clone();
+                        std::thread::Builder::new()
+                            .name("qtvn-startup-notify".into())
+                            .spawn(move || {
+                                let has_tray =
+                                    tray_built && linux_portal::has_status_notifier_watcher();
+                                let notified = linux_portal::send_startup_notification(
+                                    &ocr_lbl, &sel_lbl, has_tray,
+                                );
+                                if !has_tray && !notified {
+                                    std::thread::sleep(Duration::from_millis(180));
+                                    let _ = prx.send_event(UserEvent::ShowControlPanel);
+                                }
+                            })
+                            .ok();
+                    }
                 }
             }
 
@@ -512,6 +550,15 @@ fn main() {
                 shortcut_win.set_visible(false);
                 state.recorder_target = None;
                 tray_ctrl.refresh_hotkeys(&settings);
+            }
+
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::CloseRequested,
+                ..
+            } if window_id == panel_win_id => {
+                panel_win.set_visible(false);
+                trim_idle_memory();
             }
 
             #[cfg(target_os = "linux")]
@@ -689,6 +736,10 @@ fn main() {
                     let _ = vocab::open_vocab_note_in_os(&settings.vocab_note_path);
                 }
 
+                UserEvent::ShowControlPanel => {
+                    open_control_panel(&panel_win, &panel_webview, &settings, &tray_ctrl);
+                }
+
                 UserEvent::QuitRequested => {
                     if let Some(flag) = state.download_cancel_flag.take() {
                         flag.store(true, Ordering::SeqCst);
@@ -832,6 +883,9 @@ fn main() {
                         tray_ctrl.refresh_offline_label(true);
                         tray_ctrl.refresh_hotkeys(&settings);
                         warm_up_offline_async(&translator);
+                        if panel_win.is_visible() {
+                            push_panel_state(&panel_webview, &settings, &tray_ctrl);
+                        }
                         if let Ok(quoted) = serde_json::to_string(&message) {
                             let _ = popup_webview.evaluate_script(&format!(
                                 "window.__renderDownloadSuccess({});",
@@ -842,11 +896,17 @@ fn main() {
                     } else if cancelled {
                         settings.offline_mode = false;
                         tray_ctrl.item_offline.set_checked(false);
+                        if panel_win.is_visible() {
+                            push_panel_state(&panel_webview, &settings, &tray_ctrl);
+                        }
                         popup_win.set_visible(false);
                         trim_idle_memory();
                     } else {
                         settings.offline_mode = false;
                         tray_ctrl.item_offline.set_checked(false);
+                        if panel_win.is_visible() {
+                            push_panel_state(&panel_webview, &settings, &tray_ctrl);
+                        }
                         if let Ok(quoted) = serde_json::to_string(&message) {
                             let _ = popup_webview
                                 .evaluate_script(&format!("window.__renderError({});", quoted));
@@ -878,6 +938,9 @@ fn main() {
                                     sq, fq
                                 ));
                             }
+                        }
+                        if panel_win.is_visible() {
+                            push_panel_state(&panel_webview, &settings, &tray_ctrl);
                         }
                     }
                 }
@@ -962,6 +1025,9 @@ fn main() {
                                 }
                             }
                             tray_ctrl.refresh_hotkeys(&settings);
+                            if panel_win.is_visible() {
+                                push_panel_state(&panel_webview, &settings, &tray_ctrl);
+                            }
                         }
                         "shortcut_cancel" => {
                             shortcut_win.set_visible(false);
@@ -1108,6 +1174,120 @@ fn main() {
                             popup_win.set_visible(false);
                             trim_idle_memory();
                         }
+                        "panel_ocr" => {
+                            panel_win.set_visible(false);
+                            let prx = proxy.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(120));
+                                let _ = prx.send_event(UserEvent::HotkeyOcr);
+                            });
+                        }
+                        "panel_clipboard" => {
+                            panel_win.set_visible(false);
+                            let prx = proxy.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(120));
+                                let _ = prx.send_event(UserEvent::TranslateClipboard);
+                            });
+                        }
+                        "panel_open_vocab" => {
+                            let _ = vocab::open_vocab_note_in_os(&settings.vocab_note_path);
+                        }
+                        "panel_change_vocab_path" => {
+                            spawn_vocab_path_picker(
+                                settings.vocab_note_path.clone(),
+                                0,
+                                false,
+                                &picking_vocab_path,
+                                &proxy,
+                            );
+                        }
+                        "panel_edit_ocr_sc" => {
+                            open_shortcut_recorder(
+                                RecorderTarget::Ocr,
+                                &settings,
+                                &mut state,
+                                &tray_ctrl,
+                                &shortcut_webview,
+                                &shortcut_win,
+                            );
+                        }
+                        "panel_edit_sel_sc" => {
+                            open_shortcut_recorder(
+                                RecorderTarget::Selection,
+                                &settings,
+                                &mut state,
+                                &tray_ctrl,
+                                &shortcut_webview,
+                                &shortcut_win,
+                            );
+                        }
+                        "panel_reset_sc" => {
+                            reset_shortcuts(
+                                &mut settings,
+                                &mut tray_ctrl,
+                                #[cfg(target_os = "linux")]
+                                &portal_hotkeys_active,
+                            );
+                            push_panel_state(&panel_webview, &settings, &tray_ctrl);
+                        }
+                        "panel_toggle_offline" => {
+                            let enabled = msg.enabled.unwrap_or(false);
+                            tray_ctrl.item_offline.set_checked(enabled);
+                            toggle_offline_mode(
+                                enabled,
+                                &mut settings,
+                                &mut state,
+                                &mut tray_ctrl,
+                                &translator,
+                                &popup_webview,
+                                &popup_win,
+                                &proxy,
+                            );
+                            push_panel_state(&panel_webview, &settings, &tray_ctrl);
+                        }
+                        "panel_toggle_linux_auto_sc" => {
+                            #[cfg(target_os = "linux")]
+                            {
+                                let enabled = msg.enabled.unwrap_or(true);
+                                tray_ctrl.item_linux_auto_sc.set_checked(enabled);
+                                toggle_linux_auto_shortcuts(enabled, &mut settings);
+                                push_panel_state(&panel_webview, &settings, &tray_ctrl);
+                            }
+                        }
+                        "panel_toggle_badge" => {
+                            let enabled = msg.enabled.unwrap_or(false);
+                            settings.show_floating_badge = enabled;
+                            switches.enable_badge.store(enabled, Ordering::Relaxed);
+                            tray_ctrl.item_badge.set_checked(enabled);
+                            settings.save();
+                            push_panel_state(&panel_webview, &settings, &tray_ctrl);
+                        }
+                        "panel_toggle_dbl_copy" => {
+                            let enabled = msg.enabled.unwrap_or(false);
+                            settings.enable_double_copy = enabled;
+                            switches
+                                .enable_double_copy
+                                .store(enabled, Ordering::Relaxed);
+                            tray_ctrl.item_dbl_copy.set_checked(enabled);
+                            settings.save();
+                            push_panel_state(&panel_webview, &settings, &tray_ctrl);
+                        }
+                        "panel_toggle_startup" => {
+                            let enabled = msg.enabled.unwrap_or(false);
+                            AppSettings::set_startup_enabled(enabled);
+                            tray_ctrl
+                                .item_startup
+                                .set_checked(AppSettings::is_startup_enabled());
+                            push_panel_state(&panel_webview, &settings, &tray_ctrl);
+                        }
+                        "panel_hide" => {
+                            panel_win.set_visible(false);
+                            trim_idle_memory();
+                        }
+                        "panel_quit" => {
+                            let _ = proxy.send_event(UserEvent::QuitRequested);
+                        }
                         _ => {}
                     }
                 }
@@ -1115,6 +1295,198 @@ fn main() {
             _ => {}
         }
     });
+}
+
+fn open_shortcut_recorder(
+    target: RecorderTarget,
+    settings: &AppSettings,
+    state: &mut AppState,
+    tray_ctrl: &TrayController,
+    shortcut_webview: &wry::WebView,
+    shortcut_win: &tao::window::Window,
+) {
+    state.recorder_target = Some(target);
+    tray_ctrl.suspend_hotkeys();
+
+    let cur_spec = match target {
+        RecorderTarget::Ocr => &settings.ocr_shortcut,
+        RecorderTarget::Selection => &settings.shortcut,
+    };
+    if let Ok(js_str) = serde_json::to_string(&format_shortcut_label(cur_spec)) {
+        let _ =
+            shortcut_webview.evaluate_script(&format!("window.__setInitialShortcut({});", js_str));
+    }
+    center_window_on_primary(shortcut_win);
+    shortcut_win.set_visible(true);
+    shortcut_win.set_focus();
+}
+
+fn reset_shortcuts(
+    settings: &mut AppSettings,
+    tray_ctrl: &mut TrayController,
+    #[cfg(target_os = "linux")] portal_hotkeys_active: &Arc<AtomicBool>,
+) {
+    settings.ocr_shortcut = "Alt+S".to_string();
+    settings.shortcut = "Alt+Q".to_string();
+    settings.save();
+    tray_ctrl.refresh_hotkeys(settings);
+    #[cfg(target_os = "linux")]
+    if linux_portal::is_wayland()
+        && settings.linux_auto_shortcuts
+        && !portal_hotkeys_active.load(Ordering::Relaxed)
+    {
+        let ocr_sc = settings.ocr_shortcut.clone();
+        let sel_sc = settings.shortcut.clone();
+        std::thread::spawn(move || {
+            let _ = linux_shortcuts::sync_de_shortcuts(&ocr_sc, &sel_sc);
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn toggle_offline_mode(
+    enabled: bool,
+    settings: &mut AppSettings,
+    state: &mut AppState,
+    tray_ctrl: &mut TrayController,
+    translator: &Arc<Translator>,
+    popup_webview: &wry::WebView,
+    popup_win: &tao::window::Window,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    if enabled {
+        if offline::is_offline_pack_installed() {
+            settings.offline_mode = true;
+            settings.save();
+            tray_ctrl.refresh_offline_label(true);
+            tray_ctrl.refresh_hotkeys(settings);
+            warm_up_offline_async(translator);
+        } else if !state.downloading_offline {
+            // Only download from GitHub when user opts into Offline mode
+            state.downloading_offline = true;
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            state.download_cancel_flag = Some(cancel_flag.clone());
+
+            let anchor = get_cursor_physical_pos();
+            state.popup_anchor = anchor;
+            let _ = popup_webview.evaluate_script(
+                "window.__renderDownloadProgress(0, 0, 0, 'Đang kết nối GitHub Releases...');",
+            );
+            popup_win.set_inner_size(LogicalSize::new(POPUP_WIDTH_DIP, 118.0));
+            position_window_near(popup_win, anchor.0, anchor.1, 8.0, 14.0);
+            show_popup(popup_win, state);
+
+            offline::spawn_github_pack_downloader(proxy.clone(), cancel_flag);
+        } else {
+            show_popup(popup_win, state);
+        }
+    } else {
+        if let Some(flag) = state.download_cancel_flag.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        state.downloading_offline = false;
+        settings.offline_mode = false;
+        settings.save();
+        translator.offline.shutdown_now();
+        trim_idle_memory();
+        tray_ctrl.refresh_hotkeys(settings);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn toggle_linux_auto_shortcuts(enabled: bool, settings: &mut AppSettings) {
+    settings.linux_auto_shortcuts = enabled;
+    settings.save();
+    let ocr_sc = settings.ocr_shortcut.clone();
+    let sel_sc = settings.shortcut.clone();
+    std::thread::spawn(move || {
+        if enabled {
+            let _ = linux_shortcuts::sync_de_shortcuts(&ocr_sc, &sel_sc);
+        } else {
+            let _ = linux_shortcuts::remove_de_shortcuts();
+        }
+    });
+}
+
+fn build_panel_state_payload(
+    settings: &AppSettings,
+    tray_ctrl: &TrayController,
+) -> PanelStatePayload {
+    #[cfg(target_os = "linux")]
+    let (env_label, is_linux_wayland, tray_status) = {
+        let sess = if linux_portal::is_wayland() {
+            "Wayland"
+        } else {
+            "X11"
+        };
+        let de = linux_portal::current_desktop();
+        let env_lbl = if de.is_empty() {
+            sess.to_string()
+        } else {
+            format!("{} • {}", sess, de)
+        };
+        let tray_msg = if tray_ctrl.has_tray_icon() && linux_portal::has_status_notifier_watcher() {
+            "Biểu tượng khay hệ thống: Đang hiển thị".to_string()
+        } else if tray_ctrl.has_tray_icon() {
+            "Môi trường này chưa bật khay hệ thống — mở lại app bất kỳ lúc nào để điều khiển"
+                .to_string()
+        } else {
+            "Chế độ chạy ngầm không khay — mở lại app bất kỳ lúc nào để điều khiển".to_string()
+        };
+        (env_lbl, linux_portal::is_wayland(), tray_msg)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (env_label, is_linux_wayland, tray_status) = {
+        #[cfg(target_os = "windows")]
+        let os_lbl = "Windows";
+        #[cfg(target_os = "macos")]
+        let os_lbl = "macOS";
+        let tray_msg = if tray_ctrl.has_tray_icon() {
+            "Biểu tượng khay hệ thống: Đang hiển thị".to_string()
+        } else {
+            "Đang chạy ngầm".to_string()
+        };
+        (os_lbl.to_string(), false, tray_msg)
+    };
+
+    PanelStatePayload {
+        env_label,
+        tray_status,
+        ocr_shortcut: format_shortcut_label(&settings.ocr_shortcut),
+        sel_shortcut: format_shortcut_label(&settings.shortcut),
+        offline_mode: settings.offline_mode,
+        offline_pack_installed: offline::is_offline_pack_installed(),
+        is_linux_wayland,
+        linux_auto_shortcuts: settings.linux_auto_shortcuts,
+        show_floating_badge: settings.show_floating_badge,
+        enable_double_copy: settings.enable_double_copy,
+        startup_enabled: AppSettings::is_startup_enabled(),
+        vocab_short_path: vocab::display_vocab_short_path(&settings.vocab_note_path),
+        vocab_full_path: vocab::display_vocab_full_path(&settings.vocab_note_path),
+    }
+}
+
+fn push_panel_state(
+    panel_webview: &wry::WebView,
+    settings: &AppSettings,
+    tray_ctrl: &TrayController,
+) {
+    let payload = build_panel_state_payload(settings, tray_ctrl);
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _ = panel_webview.evaluate_script(&format!("window.__renderPanelState({});", json));
+    }
+}
+
+fn open_control_panel(
+    panel_win: &tao::window::Window,
+    panel_webview: &wry::WebView,
+    settings: &AppSettings,
+    tray_ctrl: &TrayController,
+) {
+    push_panel_state(panel_webview, settings, tray_ctrl);
+    center_window_on_primary(panel_win);
+    panel_win.set_visible(true);
+    panel_win.set_focus();
 }
 
 fn build_webview_for_window(

@@ -18,8 +18,8 @@ The repository contains **two independent Cargo packages** (intentionally **not*
 ## Repository Map
 
 ### Main Application (`src/` & root)
-- `src/main.rs` — `tao` event loop (`EventLoop<UserEvent>`), CLI flags (`--ocr`, `--translate`, `--translate-clipboard`, `--open-vocab`, `--quit`, `--register-shortcuts`, `--unregister-shortcuts`, `--doctor`), shared `WebContext`, pre-warmed `wry` WebViews, `IpcCmd` router, and orchestration for translation, OCR, vocab saving, and offline-pack downloads.
-- `src/linux_portal.rs` — Linux session/DE detection, XDG Desktop Portal integration (`Screenshot`, `GlobalShortcuts`, `FileChooser`) via `gio::DBusConnection`, and `--doctor` diagnostics.
+- `src/main.rs` — `tao` event loop (`EventLoop<UserEvent>`), CLI flags (`--ocr`, `--translate`, `--translate-clipboard`, `--panel`, `--background`, `--open-vocab`, `--quit`, `--register-shortcuts`, `--unregister-shortcuts`, `--doctor`), shared `WebContext`, pre-warmed `wry` WebViews, `IpcCmd` router, and orchestration for translation, OCR, vocab saving, Control Panel, and offline-pack downloads.
+- `src/linux_portal.rs` — Linux session/DE detection, XDG Desktop Portal integration (`Screenshot`, `GlobalShortcuts`, `FileChooser`), startup Desktop Notifications (`org.freedesktop.Notifications`), safe `libappindicator3` detection, and `--doctor` diagnostics.
 - `src/linux_shortcuts.rs` — Automatic DE/WM shortcut registration fallback (Niri, GNOME, Cinnamon, XFCE, Hyprland, Sway, i3) when XDG Portal `GlobalShortcuts` is unavailable, plus clean removal via `--unregister-shortcuts` and `.rpm` `%preun` / `.deb` `prerm` on package uninstall.
 - `src/hooks.rs` — `UserEvent` enum, `HookSwitches`, global mouse/keyboard listeners (Win32 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` + `WM_MOUSEACTIVATE` subclass on Windows; `rdev` on macOS and X11 Linux), and idle working-set trimming.
 - `src/capture.rs` — Selected text capture & in-place replacement with clipboard backup/restore (Win32 silent clipboard + staged `SendInput` skipping terminals; macOS `osascript`; Linux Primary Selection / `wl-paste` + session-aware `wtype`/`ydotool` on Wayland or `xdotool`/`ydotool` on X11).
@@ -34,7 +34,7 @@ The repository contains **two independent Cargo packages** (intentionally **not*
 - `src/platform.rs` — `SingleInstanceGuard` (Win32 named mutex / Unix per-user IPC socket `$XDG_RUNTIME_DIR/quick-translate-vn.sock`), OS config/cache/offline directories, offline asset names, and RFC-3986 `percent_encode`.
 - `src/window_ext.rs` — Pre-warmed frameless transparent overlay builders and DPI-aware multi-monitor positioning (`position_window_near`, `cover_active_monitor`, `POPUP_WIDTH_DIP = 384.0`).
 - `src/icon.rs` & `build.rs` — Pure-Rust procedural 32x32 RGBA tray icon and 64x64 BGRA `.ico` Windows resource embedding (`winresource`).
-- `src/ui_popup.html`, `src/ui_badge.html`, `src/ui_ocr_overlay.html` (Windows-only), `src/ui_shortcut.html` — UI views embedded via `include_str!`.
+- `src/ui_popup.html`, `src/ui_badge.html`, `src/ui_ocr_overlay.html` (Windows-only), `src/ui_shortcut.html`, `src/ui_panel.html` — UI views embedded via `include_str!`.
 
 ### Offline Worker (`offline-engine/`)
 - `offline-engine/src/main.rs` — JSON-lines stdio NMT worker (`PING`, `WARM`, `{text, target}`), lazy-loading quantized `en-vi` (`>>vie<<` prefix) and `vi-en` MarianMT ONNX sessions (2 intra-op threads, greedy decode with 3-gram repetition guard).
@@ -60,10 +60,12 @@ The repository contains **two independent Cargo packages** (intentionally **not*
 - **Badge**: `badge_clicked`
 - **Windows OCR overlay**: `ocr_drag_start`, `ocr_drag_end`, `ocr_cancel`
 - **Shortcut recorder**: `shortcut_save` (`shortcut`), `shortcut_cancel`
+- **Control Panel**: `panel_ocr`, `panel_clipboard`, `panel_open_vocab`, `panel_change_vocab_path`, `panel_edit_ocr_sc`, `panel_edit_sel_sc`, `panel_reset_sc`, `panel_toggle_offline` (`enabled`), `panel_toggle_linux_auto_sc` (`enabled`), `panel_toggle_badge` (`enabled`), `panel_toggle_dbl_copy` (`enabled`), `panel_toggle_startup` (`enabled`), `panel_hide`, `panel_quit`
 - **Popup**: `drag_window`, `resize` (`height`), `swap_lang`, `speak`, `save_note`, `open_vocab`, `change_vocab_path`, `copy`, `replace`, `pin` (`pinned`), `cancel_download`, `close`
 
 ### Rust -> WebView (`evaluate_script`)
 - **Popup**: `__renderLoading(isOffline)`, `__renderResult(json)`, `__setBookmarked(bool)`, `__notifyVocabSaved(shortPath, fullPath, relocated)`, `__renderDownloadProgress(pct, dlMb, totalMb, status)`, `__renderDownloadSuccess(msg)`, `__renderError(msg)`, `__playAudio(dataUri)`
+- **Control Panel**: `__renderPanelState(json)`
 - **Shortcut recorder**: `__setInitialShortcut(label)`
 - **Windows OCR overlay**: `__resetOverlay()`
 

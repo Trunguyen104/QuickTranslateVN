@@ -13,6 +13,7 @@ pub enum UserEvent {
     HotkeyOcr,
     TranslateClipboard,
     OpenVocab,
+    ShowControlPanel,
     QuitRequested,
     DoubleCopy {
         x: i32,

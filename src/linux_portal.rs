@@ -535,6 +535,31 @@ pub fn run_linux_doctor() {
     );
     println!();
 
+    let has_appind = has_appindicator_library();
+    let has_sni = has_status_notifier_watcher();
+    let has_notif = has_notification_daemon();
+    println!("System Tray & Notifications:");
+    println!(
+        "  AppIndicator lib      : {}",
+        if has_appind { "OK" } else { "missing" }
+    );
+    println!(
+        "  StatusNotifierWatcher : {}",
+        if has_sni {
+            "running"
+        } else {
+            "not running (no tray host; re-open app for Control Panel)"
+        }
+    );
+    println!(
+        "  Notification daemon   : {}",
+        if has_notif { "running" } else { "not running" }
+    );
+    if !has_sni && command_exists("waybar") {
+        println!("  Waybar hint           : Add \"tray\" to modules-right in ~/.config/waybar/config.jsonc");
+    }
+    println!();
+
     println!("CLI Tools:");
     for tool in [
         "slurp",
@@ -609,6 +634,146 @@ pub fn run_linux_doctor() {
     }
 }
 
+pub fn has_dbus_name(name: &str) -> bool {
+    let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
+        return false;
+    };
+    let params = glib::Variant::tuple_from_iter([name.to_variant()]);
+    let Ok(res) = conn.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        Some(&params),
+        None,
+        gio::DBusCallFlags::NONE,
+        1500,
+        gio::Cancellable::NONE,
+    ) else {
+        return false;
+    };
+    res.child_value(0).get::<bool>().unwrap_or(false)
+}
+
+pub fn has_status_notifier_watcher() -> bool {
+    has_dbus_name("org.kde.StatusNotifierWatcher")
+}
+
+pub fn has_notification_daemon() -> bool {
+    has_dbus_name("org.freedesktop.Notifications")
+}
+
+pub(crate) fn ldconfig_has_appindicator(output: &str) -> bool {
+    output.lines().any(|line| {
+        line.contains("libayatana-appindicator3.so.1") || line.contains("libappindicator3.so.1")
+    })
+}
+
+/// Checks whether `libayatana-appindicator3.so.1` or `libappindicator3.so.1` is available
+/// before calling `TrayIconBuilder` (which panics inside `libappindicator-sys` if neither exists).
+pub fn has_appindicator_library() -> bool {
+    let lib_names = ["libayatana-appindicator3.so.1", "libappindicator3.so.1"];
+
+    if let Some(ld_paths) = std::env::var_os("LD_LIBRARY_PATH") {
+        for dir in std::env::split_paths(&ld_paths) {
+            if lib_names.iter().any(|lib| dir.join(lib).exists()) {
+                return true;
+            }
+        }
+    }
+
+    for dir in [
+        "/usr/lib64",
+        "/usr/lib",
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/lib64",
+        "/lib",
+    ] {
+        let p = Path::new(dir);
+        if lib_names.iter().any(|lib| p.join(lib).exists()) {
+            return true;
+        }
+    }
+
+    for bin in ["ldconfig", "/sbin/ldconfig", "/usr/sbin/ldconfig"] {
+        if let Ok(out) = Command::new(bin).arg("-p").output() {
+            if out.status.success()
+                && ldconfig_has_appindicator(&String::from_utf8_lossy(&out.stdout))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Sends a brief transient desktop notification on startup so users know the background daemon is active.
+pub fn send_startup_notification(ocr_label: &str, sel_label: &str, has_tray: bool) -> bool {
+    let summary = "QuickTranslateVN đang chạy ngầm";
+    let body = if has_tray {
+        format!("{}: Chụp OCR • {}: Dịch văn bản chọn", ocr_label, sel_label)
+    } else {
+        format!(
+            "{}: Chụp OCR • {}: Dịch chọn • Mở lại app để xem cài đặt",
+            ocr_label, sel_label
+        )
+    };
+
+    if let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        let hints = glib::VariantDict::new(None);
+        hints.insert("transient", true);
+        hints.insert("category", "device");
+        let params = glib::Variant::tuple_from_iter([
+            "QuickTranslateVN".to_variant(),
+            0u32.to_variant(),
+            "quick-translate-vn".to_variant(),
+            summary.to_variant(),
+            body.to_variant(),
+            Vec::<String>::new().to_variant(),
+            hints.end(),
+            4500i32.to_variant(),
+        ]);
+
+        if conn
+            .call_sync(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "Notify",
+                Some(&params),
+                None,
+                gio::DBusCallFlags::NONE,
+                2000,
+                gio::Cancellable::NONE,
+            )
+            .is_ok()
+        {
+            return true;
+        }
+    }
+
+    if has_notification_daemon() && command_exists("notify-send") {
+        return Command::new("notify-send")
+            .args([
+                "-a",
+                "QuickTranslateVN",
+                "-i",
+                "quick-translate-vn",
+                "-t",
+                "4500",
+                "-h",
+                "boolean:transient:true",
+                summary,
+                &body,
+            ])
+            .status()
+            .is_ok_and(|s| s.success());
+    }
+
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,5 +804,16 @@ mod tests {
             Some(PathBuf::from("/home/user/vocab.md"))
         );
         assert_eq!(file_uri_to_path("https://example.com/a.png"), None);
+    }
+
+    #[test]
+    fn detects_appindicator_in_ldconfig_output() {
+        let sample = "\tlibappindicator3.so.1 (libc6,x86-64) => /lib64/libappindicator3.so.1\n";
+        assert!(ldconfig_has_appindicator(sample));
+        let ayatana = "\tlibayatana-appindicator3.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libayatana-appindicator3.so.1\n";
+        assert!(ldconfig_has_appindicator(ayatana));
+        assert!(!ldconfig_has_appindicator(
+            "\tlibgtk-3.so.0 => /lib64/libgtk-3.so.0\n"
+        ));
     }
 }

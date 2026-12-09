@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #f8fafc;
+    color: #0f172a;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Inter, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  .shell {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: 14px;
+    gap: 10px;
+  }
+
+  .status-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .status-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+
+  .pulse-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #16a34a;
+    box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18);
+    flex-shrink: 0;
+  }
+
+  .env-pill {
+    font-size: 11px;
+    font-weight: 600;
+    color: #2563eb;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 999px;
+    padding: 2px 8px;
+    max-width: 145px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tray-hint {
+    font-size: 11px;
+    color: #64748b;
+    line-height: 1.35;
+  }
+
+  .quick-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+
+  .quick-btn {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 9px;
+    padding: 8px 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    cursor: pointer;
+    font-family: inherit;
+    color: #0f172a;
+    transition: border-color 0.12s, background 0.12s;
+  }
+
+  .quick-btn:hover {
+    border-color: #93c5fd;
+    background: #eff6ff;
+  }
+
+  .quick-btn.primary {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #ffffff;
+  }
+
+  .quick-btn.primary:hover {
+    background: #1d4ed8;
+  }
+
+  .quick-title {
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  .quick-sub {
+    font-size: 10px;
+    opacity: 0.78;
+  }
+
+  .section {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 8px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .section-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #64748b;
+  }
+
+  .link-btn {
+    background: transparent;
+    border: none;
+    padding: 0;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    color: #2563eb;
+    cursor: pointer;
+  }
+
+  .link-btn:hover {
+    text-decoration: underline;
+    color: #1d4ed8;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 24px;
+  }
+
+  .row-label {
+    font-size: 12px;
+    color: #1e293b;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .row-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .kbd {
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    padding: 1.5px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #0f172a;
+  }
+
+  .mini-btn {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    font-family: inherit;
+    color: #334155;
+    cursor: pointer;
+  }
+
+  .mini-btn:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+  }
+
+  .pill-muted {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #475569;
+  }
+
+  .pill-ok {
+    background: #dcfce7;
+    color: #15803d;
+  }
+
+  .switch {
+    position: relative;
+    display: inline-block;
+    width: 34px;
+    height: 19px;
+    flex-shrink: 0;
+  }
+
+  .switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+
+  .slider {
+    position: absolute;
+    inset: 0;
+    cursor: pointer;
+    background: #cbd5e1;
+    border-radius: 999px;
+    transition: background 0.15s;
+  }
+
+  .slider::before {
+    content: "";
+    position: absolute;
+    height: 15px;
+    width: 15px;
+    left: 2px;
+    top: 2px;
+    background: #ffffff;
+    border-radius: 50%;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+    transition: transform 0.15s;
+  }
+
+  .switch input:checked + .slider {
+    background: #2563eb;
+  }
+
+  .switch input:checked + .slider::before {
+    transform: translateX(15px);
+  }
+
+  .vocab-path {
+    font-size: 11px;
+    color: #475569;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .footer {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .btn-hide {
+    flex: 1;
+    height: 32px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .btn-hide:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+  }
+
+  .btn-quit {
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 8px;
+    border: 1px solid #fecaca;
+    background: #fff5f5;
+    color: #dc2626;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .btn-quit:hover {
+    background: #fee2e2;
+    border-color: #fca5a5;
+  }
+
+  .hidden {
+    display: none !important;
+  }
+</style>
+</head>
+<body>
+  <div class="shell">
+    <div class="status-card">
+      <div class="status-top">
+        <div class="status-badge">
+          <span class="pulse-dot"></span>
+          <span>Đang hoạt động ngầm</span>
+        </div>
+        <span class="env-pill" id="txtEnv">Desktop</span>
+      </div>
+      <div class="tray-hint" id="txtTrayStatus">Đang kiểm tra khay hệ thống...</div>
+    </div>
+
+    <div class="quick-grid">
+      <button type="button" class="quick-btn primary" id="btnQuickOcr">
+        <span class="quick-title">Chụp OCR</span>
+        <span class="quick-sub" id="subOcr">Alt + S</span>
+      </button>
+      <button type="button" class="quick-btn" id="btnQuickClip">
+        <span class="quick-title">Dịch Clipboard</span>
+        <span class="quick-sub">Tức thì</span>
+      </button>
+      <button type="button" class="quick-btn" id="btnQuickVocab">
+        <span class="quick-title">Sổ tay (.md)</span>
+        <span class="quick-sub">Mở file</span>
+      </button>
+    </div>
+
+    <div class="section">
+      <div class="section-head">
+        <span class="section-title">Phím tắt toàn hệ thống</span>
+        <button type="button" class="link-btn" id="btnResetSc">Mặc định</button>
+      </div>
+      <div class="row">
+        <span class="row-label">Chụp màn hình OCR</span>
+        <div class="row-right">
+          <span class="kbd" id="lblOcrSc">Alt + S</span>
+          <button type="button" class="mini-btn" id="btnEditOcrSc">Đổi</button>
+        </div>
+      </div>
+      <div class="row">
+        <span class="row-label">Dịch chữ bôi đen</span>
+        <div class="row-right">
+          <span class="kbd" id="lblSelSc">Alt + Q</span>
+          <button type="button" class="mini-btn" id="btnEditSelSc">Đổi</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-head">
+        <span class="section-title">Cài đặt</span>
+      </div>
+      <div class="row">
+        <span class="row-label">
+          <span>Dịch Offline (EN ↔ VI)</span>
+          <span class="pill-muted" id="pillOfflinePack">GitHub</span>
+        </span>
+        <label class="switch">
+          <input type="checkbox" id="chkOffline" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row hidden" id="rowLinuxAutoSc">
+        <span class="row-label">Tự cài phím tắt Wayland</span>
+        <label class="switch">
+          <input type="checkbox" id="chkLinuxAutoSc" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row" id="rowBadge">
+        <span class="row-label">Hiện nút [文A] khi bôi đen</span>
+        <label class="switch">
+          <input type="checkbox" id="chkBadge" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row" id="rowDblCopy">
+        <span class="row-label">Nhấn đúp Ctrl/Cmd + C + C</span>
+        <label class="switch">
+          <input type="checkbox" id="chkDblCopy" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row">
+        <span class="row-label">Khởi động cùng hệ thống</span>
+        <label class="switch">
+          <input type="checkbox" id="chkStartup" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row">
+        <span class="vocab-path" id="txtVocabPath" title="">QuickTranslateVN_Vocab.md</span>
+        <button type="button" class="mini-btn" id="btnChangeVocab">Đổi nơi lưu...</button>
+      </div>
+    </div>
+
+    <div class="footer">
+      <button type="button" class="btn-hide" id="btnHide">Ẩn xuống nền (ESC)</button>
+      <button type="button" class="btn-quit" id="btnQuit">Thoát hẳn</button>
+    </div>
+  </div>
+
+  <script>
+    const send = (obj) => window.ipc && window.ipc.postMessage(JSON.stringify(obj));
+
+    const txtEnv = document.getElementById("txtEnv");
+    const txtTrayStatus = document.getElementById("txtTrayStatus");
+    const subOcr = document.getElementById("subOcr");
+    const lblOcrSc = document.getElementById("lblOcrSc");
+    const lblSelSc = document.getElementById("lblSelSc");
+    const pillOfflinePack = document.getElementById("pillOfflinePack");
+    const chkOffline = document.getElementById("chkOffline");
+    const rowLinuxAutoSc = document.getElementById("rowLinuxAutoSc");
+    const chkLinuxAutoSc = document.getElementById("chkLinuxAutoSc");
+    const rowBadge = document.getElementById("rowBadge");
+    const chkBadge = document.getElementById("chkBadge");
+    const rowDblCopy = document.getElementById("rowDblCopy");
+    const chkDblCopy = document.getElementById("chkDblCopy");
+    const chkStartup = document.getElementById("chkStartup");
+    const txtVocabPath = document.getElementById("txtVocabPath");
+
+    document.getElementById("btnQuickOcr").addEventListener("click", () => send({ cmd: "panel_ocr" }));
+    document.getElementById("btnQuickClip").addEventListener("click", () => send({ cmd: "panel_clipboard" }));
+    document.getElementById("btnQuickVocab").addEventListener("click", () => send({ cmd: "panel_open_vocab" }));
+    document.getElementById("btnEditOcrSc").addEventListener("click", () => send({ cmd: "panel_edit_ocr_sc" }));
+    document.getElementById("btnEditSelSc").addEventListener("click", () => send({ cmd: "panel_edit_sel_sc" }));
+    document.getElementById("btnResetSc").addEventListener("click", () => send({ cmd: "panel_reset_sc" }));
+    document.getElementById("btnChangeVocab").addEventListener("click", () => send({ cmd: "panel_change_vocab_path" }));
+    document.getElementById("btnHide").addEventListener("click", () => send({ cmd: "panel_hide" }));
+    document.getElementById("btnQuit").addEventListener("click", () => send({ cmd: "panel_quit" }));
+
+    chkOffline.addEventListener("change", () => send({ cmd: "panel_toggle_offline", enabled: chkOffline.checked }));
+    chkLinuxAutoSc.addEventListener("change", () => send({ cmd: "panel_toggle_linux_auto_sc", enabled: chkLinuxAutoSc.checked }));
+    chkBadge.addEventListener("change", () => send({ cmd: "panel_toggle_badge", enabled: chkBadge.checked }));
+    chkDblCopy.addEventListener("change", () => send({ cmd: "panel_toggle_dbl_copy", enabled: chkDblCopy.checked }));
+    chkStartup.addEventListener("change", () => send({ cmd: "panel_toggle_startup", enabled: chkStartup.checked }));
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        send({ cmd: "panel_hide" });
+      }
+    });
+
+    window.__renderPanelState = function (st) {
+      txtEnv.textContent = st.env_label || "Desktop";
+      txtTrayStatus.textContent = st.tray_status || "";
+      subOcr.textContent = st.ocr_shortcut || "Alt + S";
+      lblOcrSc.textContent = st.ocr_shortcut || "Đã tắt";
+      lblSelSc.textContent = st.sel_shortcut || "Đã tắt";
+
+      chkOffline.checked = Boolean(st.offline_mode);
+      pillOfflinePack.textContent = st.offline_pack_installed ? "Đã tải" : "Tải thêm";
+      pillOfflinePack.classList.toggle("pill-ok", Boolean(st.offline_pack_installed));
+
+      const isWayland = Boolean(st.is_linux_wayland);
+      rowLinuxAutoSc.classList.toggle("hidden", !isWayland);
+      chkLinuxAutoSc.checked = Boolean(st.linux_auto_shortcuts);
+      rowBadge.classList.toggle("hidden", isWayland);
+      rowDblCopy.classList.toggle("hidden", isWayland);
+
+      chkBadge.checked = Boolean(st.show_floating_badge);
+      chkDblCopy.checked = Boolean(st.enable_double_copy);
+      chkStartup.checked = Boolean(st.startup_enabled);
+
+      txtVocabPath.textContent = st.vocab_short_path || "QuickTranslateVN_Vocab.md";
+      txtVocabPath.title = st.vocab_full_path || "";
+    };
+  </script>
+</body>
+</html>

@@ -87,6 +87,10 @@ impl AppSettings {
         {
             builder.set_use_launch_agent(true);
         }
+        #[cfg(target_os = "linux")]
+        {
+            builder.set_args(&["--background"]);
+        }
         builder.build().ok()
     }
 

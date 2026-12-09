@@ -15,6 +15,7 @@ use crate::settings::AppSettings;
 use crate::shortcut::{format_shortcut_label, parse_shortcut};
 
 pub enum TrayAction {
+    ShowControlPanel,
     TriggerOcrNow,
     OpenVocabNote,
     ChangeVocabPath,
@@ -48,6 +49,7 @@ pub struct TrayController {
     #[cfg(target_os = "linux")]
     pub item_linux_auto_sc: CheckMenuItem,
 
+    id_show_panel: MenuId,
     id_ocr_now: MenuId,
     id_open_vocab: MenuId,
     id_change_vocab: MenuId,
@@ -111,6 +113,7 @@ impl TrayController {
         let sel_lbl = format_shortcut_label(&settings.shortcut);
 
         let tray_menu = Menu::new();
+        let item_show_panel = MenuItem::new("Bảng điều khiển & Trạng thái...", true, None);
         let item_ocr_now = MenuItem::new(
             format!("Chụp vùng màn hình dịch OCR ({})", ocr_lbl),
             true,
@@ -186,6 +189,8 @@ impl TrayController {
         );
         let item_quit = MenuItem::new("Thoát", true, None);
 
+        let _ = tray_menu.append(&item_show_panel);
+        let _ = tray_menu.append(&PredefinedMenuItem::separator());
         let _ = tray_menu.append(&item_ocr_now);
         let _ = tray_menu.append(&vocab_submenu);
         let _ = tray_menu.append(&shortcut_submenu);
@@ -203,16 +208,28 @@ impl TrayController {
         } else {
             ""
         };
-        let tray_icon = TrayIconBuilder::new()
-            .with_menu(Box::new(tray_menu))
-            .with_tooltip(format!(
-                "QuickTranslateVN{} — OCR: {} | Dịch chọn: {}",
-                mode_suffix, ocr_lbl, sel_lbl
-            ))
-            .with_icon(build_tray_icon())
-            .build()
-            .ok();
 
+        #[cfg(target_os = "linux")]
+        let can_build_tray = crate::linux_portal::has_appindicator_library();
+        #[cfg(not(target_os = "linux"))]
+        let can_build_tray = true;
+
+        let tray_icon = if can_build_tray {
+            TrayIconBuilder::new()
+                .with_id("quick-translate-vn")
+                .with_menu(Box::new(tray_menu))
+                .with_tooltip(format!(
+                    "QuickTranslateVN{} — OCR: {} | Dịch chọn: {}",
+                    mode_suffix, ocr_lbl, sel_lbl
+                ))
+                .with_icon(build_tray_icon())
+                .build()
+                .ok()
+        } else {
+            None
+        };
+
+        let id_show_panel = item_show_panel.id().clone();
         let id_ocr_now = item_ocr_now.id().clone();
         let id_open_vocab = item_open_vocab.id().clone();
         let id_change_vocab = item_change_vocab.id().clone();
@@ -243,6 +260,7 @@ impl TrayController {
             item_startup,
             #[cfg(target_os = "linux")]
             item_linux_auto_sc,
+            id_show_panel,
             id_ocr_now,
             id_open_vocab,
             id_change_vocab,
@@ -259,8 +277,14 @@ impl TrayController {
         }
     }
 
+    pub fn has_tray_icon(&self) -> bool {
+        self._tray_icon.is_some()
+    }
+
     pub fn map_menu_click(&self, id: &MenuId) -> Option<TrayAction> {
-        if id == &self.id_ocr_now {
+        if id == &self.id_show_panel {
+            Some(TrayAction::ShowControlPanel)
+        } else if id == &self.id_ocr_now {
             Some(TrayAction::TriggerOcrNow)
         } else if id == &self.id_open_vocab {
             Some(TrayAction::OpenVocabNote)

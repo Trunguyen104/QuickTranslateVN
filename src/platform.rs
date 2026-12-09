@@ -162,6 +162,10 @@ pub fn start_ipc_listener(
                         let _ = proxy.send_event(UserEvent::OpenVocab);
                         "OK\n"
                     }
+                    "SHOW_PANEL" => {
+                        let _ = proxy.send_event(UserEvent::ShowControlPanel);
+                        "OK\n"
+                    }
                     "QUIT" => {
                         let _ = proxy.send_event(UserEvent::QuitRequested);
                         "OK\n"
@@ -337,22 +341,28 @@ mod tests {
 
         let listener = guard.take_ipc_listener().expect("listener available");
         let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
             for stream in listener.incoming().flatten() {
                 let mut reader = BufReader::new(&stream);
                 let mut cmd = String::new();
                 if reader.read_line(&mut cmd).unwrap_or(0) == 0 {
                     continue;
                 }
-                assert_eq!(cmd.trim(), "OCR");
+                seen.push(cmd.trim().to_string());
                 let mut writer = stream;
                 writer.write_all(b"OK\n").unwrap();
                 writer.flush().unwrap();
-                break;
+                if seen.len() == 2 {
+                    break;
+                }
             }
+            seen
         });
 
         assert!(send_ipc_command_at(&sock_path, "OCR"));
-        handle.join().unwrap();
+        assert!(send_ipc_command_at(&sock_path, "SHOW_PANEL"));
+        let received = handle.join().unwrap();
+        assert_eq!(received, vec!["OCR".to_string(), "SHOW_PANEL".to_string()]);
         drop(guard);
         assert!(!sock_path.exists());
     }
