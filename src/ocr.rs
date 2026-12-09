@@ -2,7 +2,9 @@
 //! - Windows: Captures `(x, y, w, h)` in memory via Win32 `BitBlt` and extracts text offline
 //!   using built-in `Windows.Media.Ocr` (0 external dependencies, ~50ms).
 //! - macOS: Interactive `screencapture -i -x` + built-in Apple `Vision` (`VNRecognizeTextRequest`).
-//! - Linux: Interactive `gnome-screenshot -a` / `spectacle` + `tesseract`.
+//! - Linux: Multi-backend Wayland & X11 region capture (`slurp`+`grim`, `spectacle`, XDG Portal
+//!   `Screenshot`, `maim`, `scrot`, `xfce4-screenshooter`, `mate-screenshot`, `gnome-screenshot`,
+//!   `flameshot`, `import`) + `tesseract` (`eng+vie` when available, fallback `eng`).
 
 #[cfg(target_os = "windows")]
 pub fn capture_rect_and_ocr(x: i32, y: i32, w: i32, h: i32) -> Result<String, String> {
@@ -194,16 +196,40 @@ mod windows_ocr {
 }
 
 // ============================================================================
-// MACOS (Built-in Vision Framework) & LINUX (Tesseract)
+// MACOS (Built-in Vision Framework) & LINUX (Multi-backend Capture + Tesseract)
 // ============================================================================
 #[cfg(not(target_os = "windows"))]
 mod unix_ocr {
     use std::fs;
+    use std::path::PathBuf;
+    #[cfg(target_os = "macos")]
     use std::process::Command;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static OCR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct TempFileGuard(Option<PathBuf>);
+
+    impl TempFileGuard {
+        fn new(path: PathBuf) -> Self {
+            Self(Some(path))
+        }
+    }
+
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            if let Some(p) = self.0.take() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
 
     pub fn interactive_capture_and_recognize() -> Result<String, String> {
-        let tmp_img = std::env::temp_dir().join("qtvn_ocr_capture.png");
+        let seq = OCR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_img =
+            std::env::temp_dir().join(format!("qtvn_ocr_{}_{}.png", std::process::id(), seq));
         let _ = fs::remove_file(&tmp_img);
+        let _guard = TempFileGuard::new(tmp_img.clone());
         let img_str = tmp_img.to_string_lossy().to_string();
 
         #[cfg(target_os = "macos")]
@@ -242,7 +268,6 @@ mod unix_ocr {
                 .args(["-l", "JavaScript", "-e", &jxa])
                 .output()
                 .map_err(|e| e.to_string())?;
-            let _ = fs::remove_file(&tmp_img);
 
             let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if text.is_empty() {
@@ -254,35 +279,450 @@ mod unix_ocr {
 
         #[cfg(target_os = "linux")]
         {
-            let captured = Command::new("gnome-screenshot")
-                .args(["-a", "-f", &img_str])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-                || Command::new("spectacle")
-                    .args(["-r", "-b", "-n", "-o", &img_str])
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
+            super::linux_ocr::capture_and_recognize_linux(&tmp_img, &img_str)
+        }
+    }
+}
 
-            if !captured || !tmp_img.exists() {
-                return Err(String::new());
+#[cfg(target_os = "linux")]
+mod linux_ocr {
+    use crate::linux_portal::{
+        command_exists, current_desktop, is_wayland, portal_interactive_screenshot,
+        PortalScreenshotResult,
+    };
+    use std::fs;
+    use std::io::{BufRead, BufReader};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{mpsc, OnceLock};
+    use std::time::{Duration, Instant};
+
+    static ACTIVE_OCR_GEN: AtomicU64 = AtomicU64::new(0);
+
+    enum CaptureOutcome {
+        Captured(PathBuf),
+        Cancelled,
+        Unavailable,
+    }
+
+    struct ChildGuard(Option<Child>);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
             }
+        }
+    }
 
-            let out = Command::new("tesseract")
-                .args([&img_str, "stdout", "-l", "eng"])
+    fn has_non_empty_file(path: &Path) -> bool {
+        fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false)
+    }
+
+    fn file_is_stable_non_empty(path: &Path) -> bool {
+        let Ok(m1) = fs::metadata(path) else {
+            return false;
+        };
+        if m1.len() == 0 {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        fs::metadata(path)
+            .map(|m2| m2.len() == m1.len() && m2.len() > 0)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn extract_niri_screenshot_path(event_line: &str) -> Option<PathBuf> {
+        let val: serde_json::Value = serde_json::from_str(event_line).ok()?;
+        let p = val.get("ScreenshotCaptured")?.get("path")?.as_str()?.trim();
+        if p.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(p))
+        }
+    }
+
+    fn is_niri_screenshot_event(event_line: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(event_line)
+            .ok()
+            .and_then(|v| v.get("ScreenshotCaptured").cloned())
+            .is_some()
+    }
+
+    fn capture_niri(tmp_img: &Path, img_str: &str, my_gen: u64) -> CaptureOutcome {
+        if !command_exists("niri") {
+            return CaptureOutcome::Unavailable;
+        }
+        let Ok(mut stream_child) = Command::new("niri")
+            .args(["msg", "-j", "event-stream"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return CaptureOutcome::Unavailable;
+        };
+
+        let Some(stdout) = stream_child.stdout.take() else {
+            let _guard = ChildGuard(Some(stream_child));
+            return CaptureOutcome::Unavailable;
+        };
+        let _guard = ChildGuard(Some(stream_child));
+
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let ok = Command::new("niri")
+            .args([
+                "msg",
+                "action",
+                "screenshot",
+                "--show-pointer",
+                "false",
+                "--path",
+                img_str,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if !ok {
+            return CaptureOutcome::Unavailable;
+        }
+
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
+            if ACTIVE_OCR_GEN.load(Ordering::SeqCst) != my_gen {
+                return CaptureOutcome::Cancelled;
+            }
+            match rx.recv_timeout(Duration::from_millis(120)) {
+                Ok(line) if is_niri_screenshot_event(&line) => {
+                    let event_path = extract_niri_screenshot_path(&line);
+                    for _ in 0..24 {
+                        if has_non_empty_file(tmp_img) {
+                            return CaptureOutcome::Captured(tmp_img.to_path_buf());
+                        }
+                        if let Some(ep) = event_path.as_deref() {
+                            if has_non_empty_file(ep) {
+                                return CaptureOutcome::Captured(ep.to_path_buf());
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    return CaptureOutcome::Cancelled;
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if file_is_stable_non_empty(tmp_img) {
+                        return CaptureOutcome::Captured(tmp_img.to_path_buf());
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return if has_non_empty_file(tmp_img) {
+                        CaptureOutcome::Captured(tmp_img.to_path_buf())
+                    } else {
+                        CaptureOutcome::Cancelled
+                    };
+                }
+            }
+        }
+        CaptureOutcome::Cancelled
+    }
+
+    fn capture_slurp_grim(tmp_img: &Path, img_str: &str) -> CaptureOutcome {
+        if !command_exists("slurp") || !command_exists("grim") {
+            return CaptureOutcome::Unavailable;
+        }
+        let Ok(sel) = Command::new("slurp")
+            .args([
+                "-d", "-b", "0f172a38", "-c", "2563ebff", "-s", "2563eb1f", "-w", "2",
+            ])
+            .output()
+        else {
+            return CaptureOutcome::Unavailable;
+        };
+        if !sel.status.success() {
+            return CaptureOutcome::Cancelled;
+        }
+        let geom = String::from_utf8_lossy(&sel.stdout).trim().to_string();
+        if geom.is_empty() {
+            return CaptureOutcome::Cancelled;
+        }
+        match Command::new("grim").args(["-g", &geom, img_str]).status() {
+            Ok(s) if s.success() && has_non_empty_file(tmp_img) => {
+                CaptureOutcome::Captured(tmp_img.to_path_buf())
+            }
+            _ => CaptureOutcome::Unavailable,
+        }
+    }
+
+    fn capture_spectacle(tmp_img: &Path, img_str: &str) -> CaptureOutcome {
+        capture_simple_tool("spectacle", &["-r", "-b", "-n", "-o", img_str], tmp_img)
+    }
+
+    fn capture_portal() -> CaptureOutcome {
+        match portal_interactive_screenshot() {
+            PortalScreenshotResult::Captured(p) => CaptureOutcome::Captured(p),
+            PortalScreenshotResult::Cancelled => CaptureOutcome::Cancelled,
+            PortalScreenshotResult::Unavailable => CaptureOutcome::Unavailable,
+        }
+    }
+
+    fn capture_flameshot(tmp_img: &Path) -> CaptureOutcome {
+        if !command_exists("flameshot") {
+            return CaptureOutcome::Unavailable;
+        }
+        let Ok(out) = Command::new("flameshot").args(["gui", "--raw"]).output() else {
+            return CaptureOutcome::Unavailable;
+        };
+        if !out.status.success() || out.stdout.is_empty() {
+            return CaptureOutcome::Cancelled;
+        }
+        if fs::write(tmp_img, &out.stdout).is_ok() && has_non_empty_file(tmp_img) {
+            CaptureOutcome::Captured(tmp_img.to_path_buf())
+        } else {
+            CaptureOutcome::Unavailable
+        }
+    }
+
+    fn capture_simple_tool(bin: &str, args: &[&str], tmp_img: &Path) -> CaptureOutcome {
+        if !command_exists(bin) {
+            return CaptureOutcome::Unavailable;
+        }
+        match Command::new(bin).args(args).status() {
+            Ok(s) if s.success() && has_non_empty_file(tmp_img) => {
+                CaptureOutcome::Captured(tmp_img.to_path_buf())
+            }
+            Ok(_) => CaptureOutcome::Cancelled,
+            Err(_) => CaptureOutcome::Unavailable,
+        }
+    }
+
+    fn capture_region_wayland(tmp_img: &Path, img_str: &str, my_gen: u64) -> CaptureOutcome {
+        let desktop = current_desktop();
+        let is_niri = desktop.contains("niri");
+        let is_gnome = desktop.contains("gnome");
+        let is_kde = desktop.contains("kde");
+        let mut tried_slurp_grim = false;
+
+        if is_niri {
+            match capture_niri(tmp_img, img_str, my_gen) {
+                CaptureOutcome::Unavailable => {}
+                res => return res,
+            }
+        }
+
+        if !is_gnome && !is_kde && !is_niri {
+            tried_slurp_grim = true;
+            match capture_slurp_grim(tmp_img, img_str) {
+                CaptureOutcome::Unavailable => {}
+                res => return res,
+            }
+        }
+
+        if is_kde || command_exists("spectacle") {
+            match capture_spectacle(tmp_img, img_str) {
+                CaptureOutcome::Unavailable => {}
+                res => return res,
+            }
+        }
+
+        match capture_portal() {
+            CaptureOutcome::Unavailable => {}
+            res => return res,
+        }
+
+        if !tried_slurp_grim && !is_niri {
+            match capture_slurp_grim(tmp_img, img_str) {
+                CaptureOutcome::Unavailable => {}
+                res => return res,
+            }
+        }
+
+        for attempt in [
+            capture_flameshot(tmp_img),
+            capture_simple_tool("gnome-screenshot", &["-a", "-f", img_str], tmp_img),
+        ] {
+            match attempt {
+                CaptureOutcome::Unavailable => {}
+                res => return res,
+            }
+        }
+
+        CaptureOutcome::Unavailable
+    }
+
+    fn capture_region_x11(tmp_img: &Path, img_str: &str) -> CaptureOutcome {
+        let specs: [(&str, &[&str]); 6] = [
+            ("maim", &["-s", img_str]),
+            ("scrot", &["-s", "-f", img_str]),
+            ("spectacle", &["-r", "-b", "-n", "-o", img_str]),
+            ("xfce4-screenshooter", &["-r", "-s", img_str]),
+            ("mate-screenshot", &["-a", "-f", img_str]),
+            ("gnome-screenshot", &["-a", "-f", img_str]),
+        ];
+
+        for (bin, args) in specs {
+            match capture_simple_tool(bin, args, tmp_img) {
+                CaptureOutcome::Unavailable => {}
+                res => return res,
+            }
+        }
+
+        for attempt in [
+            capture_flameshot(tmp_img),
+            capture_simple_tool("import", &[img_str], tmp_img),
+            capture_portal(),
+        ] {
+            match attempt {
+                CaptureOutcome::Unavailable => {}
+                res => return res,
+            }
+        }
+
+        CaptureOutcome::Unavailable
+    }
+
+    pub(crate) fn select_tesseract_lang(list_langs_output: &str) -> String {
+        let mut has_eng = false;
+        let mut has_vie = false;
+        let mut first_lang: Option<String> = None;
+
+        for raw in list_langs_output.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.contains(' ') || line.ends_with(':') {
+                continue;
+            }
+            if first_lang.is_none() {
+                first_lang = Some(line.to_string());
+            }
+            if line == "eng" {
+                has_eng = true;
+            } else if line == "vie" {
+                has_vie = true;
+            }
+        }
+
+        if has_eng && has_vie {
+            "eng+vie".to_string()
+        } else if has_eng {
+            "eng".to_string()
+        } else {
+            first_lang.unwrap_or_else(|| "eng".to_string())
+        }
+    }
+
+    fn tesseract_lang_arg() -> &'static str {
+        static LANG: OnceLock<String> = OnceLock::new();
+        LANG.get_or_init(|| {
+            Command::new("tesseract")
+                .arg("--list-langs")
                 .output()
-                .map_err(|_| {
-                    "Cần cài gói `tesseract-ocr` trên Linux để đọc chữ từ ảnh.".to_string()
-                })?;
-            let _ = fs::remove_file(&tmp_img);
+                .ok()
+                .map(|o| select_tesseract_lang(&String::from_utf8_lossy(&o.stdout)))
+                .unwrap_or_else(|| "eng".to_string())
+        })
+    }
 
-            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if text.is_empty() {
-                Err("Không nhận diện được chữ trong vùng vừa chụp.".to_string())
-            } else {
-                Ok(text)
+    pub fn capture_and_recognize_linux(tmp_img: &Path, img_str: &str) -> Result<String, String> {
+        let my_gen = ACTIVE_OCR_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        if !command_exists("tesseract") {
+            return Err(
+                "Thiếu công cụ `tesseract` để đọc chữ từ ảnh.\nFedora: sudo dnf install tesseract tesseract-langpack-eng\nUbuntu/Debian: sudo apt install tesseract-ocr"
+                    .to_string(),
+            );
+        }
+
+        let wayland = is_wayland();
+        let captured_path = match if wayland {
+            capture_region_wayland(tmp_img, img_str, my_gen)
+        } else {
+            capture_region_x11(tmp_img, img_str)
+        } {
+            CaptureOutcome::Captured(p) => p,
+            CaptureOutcome::Cancelled => return Err(String::new()),
+            CaptureOutcome::Unavailable => {
+                if wayland {
+                    return Err(
+                        "Không tìm thấy công cụ chụp vùng màn hình Wayland (hoặc Portal không khả dụng).\nHãy cài `grim` + `slurp` (hoặc `spectacle` trên KDE), rồi chạy `quick-translate-vn --doctor` để kiểm tra."
+                            .to_string(),
+                    );
+                } else {
+                    return Err(
+                        "Không tìm thấy công cụ chụp vùng màn hình X11.\nHãy cài `maim` hoặc `scrot` (hoặc chạy `quick-translate-vn --doctor` để kiểm tra)."
+                            .to_string(),
+                    );
+                }
             }
+        };
+
+        let cap_str = captured_path.to_string_lossy().to_string();
+        let lang = tesseract_lang_arg();
+        let out = Command::new("tesseract")
+            .args([&cap_str, "stdout", "-l", lang])
+            .output()
+            .map_err(|_| {
+                "Không thể chạy `tesseract`. Hãy cài gói `tesseract` / `tesseract-ocr`.".to_string()
+            })?;
+
+        if captured_path != tmp_img && captured_path.starts_with(std::env::temp_dir()) {
+            let _ = fs::remove_file(&captured_path);
+        }
+
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if text.is_empty() {
+            Err("Không nhận diện được chữ trong vùng vừa chụp.".to_string())
+        } else {
+            Ok(text)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{
+            extract_niri_screenshot_path, is_niri_screenshot_event, select_tesseract_lang,
+        };
+        use std::path::PathBuf;
+
+        #[test]
+        fn selects_eng_plus_vie_when_both_available() {
+            let sample = "List of available languages in \"/usr/share/tesseract/tessdata/\" (3):\neng\nosd\nvie\n";
+            assert_eq!(select_tesseract_lang(sample), "eng+vie");
+        }
+
+        #[test]
+        fn falls_back_to_eng_or_first_language() {
+            let eng_only = "List of available languages (1):\neng\n";
+            assert_eq!(select_tesseract_lang(eng_only), "eng");
+            let empty = "";
+            assert_eq!(select_tesseract_lang(empty), "eng");
+        }
+
+        #[test]
+        fn parses_niri_screenshot_captured_event() {
+            let line = r#"{"ScreenshotCaptured":{"path":"/tmp/qtvn_ocr_1_1.png"}}"#;
+            assert!(is_niri_screenshot_event(line));
+            assert_eq!(
+                extract_niri_screenshot_path(line),
+                Some(PathBuf::from("/tmp/qtvn_ocr_1_1.png"))
+            );
+
+            let null_line = r#"{"ScreenshotCaptured":{"path":null}}"#;
+            assert!(is_niri_screenshot_event(null_line));
+            assert_eq!(extract_niri_screenshot_path(null_line), None);
+            assert!(!is_niri_screenshot_event(
+                r#"{"WorkspaceActivated":{"id":1}}"#
+            ));
         }
     }
 }

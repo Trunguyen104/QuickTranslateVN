@@ -452,6 +452,13 @@
 
     document.getElementById("btnClose").addEventListener("click", () => send({ cmd: "close" }));
 
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        send({ cmd: "close" });
+      }
+    });
+
     window.__renderLoading = function (isOffline) {
       if (currentAudio) {
         currentAudio.pause();

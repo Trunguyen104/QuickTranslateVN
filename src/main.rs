@@ -4,6 +4,10 @@ mod capture;
 mod cleaner;
 mod hooks;
 mod icon;
+#[cfg(target_os = "linux")]
+mod linux_portal;
+#[cfg(target_os = "linux")]
+mod linux_shortcuts;
 mod ocr;
 mod offline;
 mod platform;
@@ -66,6 +70,7 @@ struct AppState {
     badge_anchor: (i32, i32),
     badge_hide_deadline: Option<Instant>,
     popup_anchor: (i32, i32),
+    popup_shown_at: Option<Instant>,
     is_pinned: bool,
     downloading_offline: bool,
     download_cancel_flag: Option<Arc<AtomicBool>>,
@@ -79,19 +84,117 @@ struct AppState {
     last_result: Option<translator::TranslationResult>,
 }
 
-fn main() {
-    #[cfg(target_os = "linux")]
-    {
-        // On Wayland distros (Fedora Workstation, Ubuntu), `tao`'s raw-window-handle returns
-        // `WindowHandleError::Unavailable` and client-side `set_outer_position` is ignored.
-        // Prefer Xwayland (`GDK_BACKEND=x11`) when X11 `DISPLAY` is available so WebView2/WebKitGTK,
-        // cursor-near popup placement, and global hooks work reliably.
-        if std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
-            std::env::set_var("GDK_BACKEND", "x11");
+fn show_popup(popup_win: &tao::window::Window, state: &mut AppState) {
+    state.popup_shown_at = Some(Instant::now());
+    popup_win.set_visible(true);
+}
+
+#[cfg(not(target_os = "windows"))]
+enum CliDispatch {
+    Continue(Option<UserEvent>),
+    ExitNow,
+}
+
+#[cfg(not(target_os = "windows"))]
+fn handle_cli_args() -> CliDispatch {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return CliDispatch::Continue(None);
+    }
+
+    for arg in &args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "QuickTranslateVN — System-wide Instant Text & Screen OCR Translator\n\n\
+Usage: quick-translate-vn [OPTION]\n\n\
+Options:\n  \
+  --ocr                    Trigger screen region OCR & translate\n  \
+  --translate              Translate currently selected text\n  \
+  --translate-clipboard    Translate current clipboard text\n  \
+  --open-vocab             Open Markdown vocabulary notebook (.md)\n  \
+  --quit                   Stop running QuickTranslateVN instance\n  \
+  --register-shortcuts     Register Alt+S / Alt+Q with Linux DE/WM config\n  \
+  --unregister-shortcuts   Remove QuickTranslateVN shortcuts from Linux DE/WM\n  \
+  --doctor                 Diagnose Linux Wayland/X11, portals & OCR tools\n  \
+  -h, --help               Show this help message"
+                );
+                return CliDispatch::ExitNow;
+            }
+            #[cfg(target_os = "linux")]
+            "--doctor" => {
+                linux_portal::run_linux_doctor();
+                return CliDispatch::ExitNow;
+            }
+            #[cfg(target_os = "linux")]
+            "--register-shortcuts" => {
+                let s = AppSettings::load();
+                match linux_shortcuts::sync_de_shortcuts(&s.ocr_shortcut, &s.shortcut) {
+                    Some(backend) => println!("Registered shortcuts via {}", backend),
+                    None => println!(
+                        "No auto-configurable DE/WM detected (or manual binds already present)"
+                    ),
+                }
+                return CliDispatch::ExitNow;
+            }
+            #[cfg(target_os = "linux")]
+            "--unregister-shortcuts" => {
+                let removed = linux_shortcuts::remove_de_shortcuts();
+                if removed.is_empty() {
+                    println!("No QuickTranslateVN-managed DE/WM shortcuts found.");
+                } else {
+                    println!(
+                        "Removed QuickTranslateVN shortcuts from: {}",
+                        removed.join(", ")
+                    );
+                }
+                return CliDispatch::ExitNow;
+            }
+            _ => {}
         }
     }
 
-    let Some(_instance_guard) = SingleInstanceGuard::try_acquire() else {
+    let first = args[0].as_str();
+    let (ipc_cmd, startup_ev) = match first {
+        "--ocr" => ("OCR", Some(UserEvent::HotkeyOcr)),
+        "--translate" => ("TRANSLATE", Some(UserEvent::HotkeyTranslate)),
+        "--translate-clipboard" => ("CLIPBOARD", Some(UserEvent::TranslateClipboard)),
+        "--open-vocab" => ("OPEN_VOCAB", Some(UserEvent::OpenVocab)),
+        "--quit" => ("QUIT", None),
+        _ => return CliDispatch::Continue(None),
+    };
+
+    if platform::try_send_ipc_command(ipc_cmd) {
+        return CliDispatch::ExitNow;
+    }
+
+    if first == "--quit" {
+        return CliDispatch::ExitNow;
+    }
+
+    CliDispatch::Continue(startup_ev)
+}
+
+fn main() {
+    #[cfg(not(target_os = "windows"))]
+    let mut startup_action = match handle_cli_args() {
+        CliDispatch::Continue(ev) => ev,
+        CliDispatch::ExitNow => return,
+    };
+
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("QTVN_FORCE_X11").is_some()
+            && std::env::var_os("GDK_BACKEND").is_none()
+            && std::env::var_os("DISPLAY").is_some()
+        {
+            std::env::set_var("GDK_BACKEND", "x11");
+        }
+        glib::set_prgname(Some("quick-translate-vn"));
+        glib::set_application_name("QuickTranslateVN");
+    }
+
+    let Some(mut _instance_guard) = SingleInstanceGuard::try_acquire() else {
         return;
     };
 
@@ -104,12 +207,36 @@ fn main() {
     #[allow(unused_mut)]
     let mut event_loop = event_loop_builder.build();
 
+    #[cfg(target_os = "linux")]
+    {
+        gdk::set_program_class("quick-translate-vn");
+    }
+
     #[cfg(target_os = "macos")]
     {
         event_loop.set_activation_policy(ActivationPolicy::Accessory);
     }
 
     let proxy = event_loop.create_proxy();
+
+    #[cfg(not(target_os = "windows"))]
+    if let Some(listener) = _instance_guard.take_ipc_listener() {
+        platform::start_ipc_listener(listener, proxy.clone());
+    }
+
+    #[cfg(target_os = "linux")]
+    let portal_hotkeys_active = Arc::new(AtomicBool::new(false));
+    #[cfg(target_os = "linux")]
+    if linux_portal::is_wayland() {
+        linux_portal::spawn_portal_global_shortcuts(
+            proxy.clone(),
+            settings.ocr_shortcut.clone(),
+            settings.shortcut.clone(),
+            settings.linux_auto_shortcuts,
+            portal_hotkeys_active.clone(),
+        );
+    }
+
     let mut tray_ctrl = TrayController::new(&settings, proxy.clone());
 
     // Shared WebContext & Pre-warmed Windows
@@ -135,6 +262,7 @@ fn main() {
         110.0,
         true,
     );
+    let popup_win_id = popup_win.id();
     let popup_ipc_proxy = proxy.clone();
     let popup_webview = build_webview_for_window(
         WebViewBuilder::new_with_web_context(&mut web_context)
@@ -272,6 +400,17 @@ fn main() {
                         settings.shortcut = "Alt+Q".to_string();
                         settings.save();
                         tray_ctrl.refresh_hotkeys(&settings);
+                        #[cfg(target_os = "linux")]
+                        if linux_portal::is_wayland()
+                            && settings.linux_auto_shortcuts
+                            && !portal_hotkeys_active.load(Ordering::Relaxed)
+                        {
+                            let ocr_sc = settings.ocr_shortcut.clone();
+                            let sel_sc = settings.shortcut.clone();
+                            std::thread::spawn(move || {
+                                let _ = linux_shortcuts::sync_de_shortcuts(&ocr_sc, &sel_sc);
+                            });
+                        }
                     }
                     TrayAction::ToggleOffline(enabled) => {
                         if enabled {
@@ -294,11 +433,11 @@ fn main() {
                                 );
                                 popup_win.set_inner_size(LogicalSize::new(POPUP_WIDTH_DIP, 118.0));
                                 position_window_near(&popup_win, anchor.0, anchor.1, 8.0, 14.0);
-                                popup_win.set_visible(true);
+                                show_popup(&popup_win, &mut state);
 
                                 offline::spawn_github_pack_downloader(proxy.clone(), cancel_flag);
                             } else {
-                                popup_win.set_visible(true);
+                                show_popup(&popup_win, &mut state);
                             }
                         } else {
                             if let Some(flag) = state.download_cancel_flag.take() {
@@ -327,6 +466,20 @@ fn main() {
                     TrayAction::ToggleStartup(enabled) => {
                         AppSettings::set_startup_enabled(enabled);
                     }
+                    #[cfg(target_os = "linux")]
+                    TrayAction::ToggleLinuxAutoShortcuts(enabled) => {
+                        settings.linux_auto_shortcuts = enabled;
+                        settings.save();
+                        let ocr_sc = settings.ocr_shortcut.clone();
+                        let sel_sc = settings.shortcut.clone();
+                        std::thread::spawn(move || {
+                            if enabled {
+                                let _ = linux_shortcuts::sync_de_shortcuts(&ocr_sc, &sel_sc);
+                            } else {
+                                let _ = linux_shortcuts::remove_de_shortcuts();
+                            }
+                        });
+                    }
                     TrayAction::Quit => {
                         if let Some(flag) = state.download_cancel_flag.take() {
                             flag.store(true, Ordering::SeqCst);
@@ -340,6 +493,17 @@ fn main() {
         }
 
         match event {
+            #[cfg(not(target_os = "windows"))]
+            Event::NewEvents(StartCause::Init) => {
+                if let Some(ev) = startup_action.take() {
+                    let prx = proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(180));
+                        let _ = prx.send_event(ev);
+                    });
+                }
+            }
+
             Event::WindowEvent {
                 window_id,
                 event: WindowEvent::CloseRequested,
@@ -348,6 +512,26 @@ fn main() {
                 shortcut_win.set_visible(false);
                 state.recorder_target = None;
                 tray_ctrl.refresh_hotkeys(&settings);
+            }
+
+            #[cfg(target_os = "linux")]
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::Focused(false),
+                ..
+            } if window_id == popup_win_id => {
+                if !linux_portal::uses_x11_gdk_backend()
+                    && !state.is_pinned
+                    && !state.downloading_offline
+                    && !picking_vocab_path.load(Ordering::Relaxed)
+                    && popup_win.is_visible()
+                    && state
+                        .popup_shown_at
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(350))
+                {
+                    popup_win.set_visible(false);
+                    trim_idle_memory();
+                }
             }
 
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
@@ -484,6 +668,35 @@ fn main() {
                     }
                 }
 
+                UserEvent::TranslateClipboard => {
+                    if !shortcut_win.is_visible() {
+                        badge_win.set_visible(false);
+                        state.badge_hide_deadline = None;
+                        spawn_capture_and_translate_worker(
+                            get_cursor_physical_pos(),
+                            true,
+                            settings.clean_pdf_line_breaks,
+                            settings.offline_mode,
+                            &req_counter,
+                            &busy_capturing,
+                            &translator,
+                            &proxy,
+                        );
+                    }
+                }
+
+                UserEvent::OpenVocab => {
+                    let _ = vocab::open_vocab_note_in_os(&settings.vocab_note_path);
+                }
+
+                UserEvent::QuitRequested => {
+                    if let Some(flag) = state.download_cancel_flag.take() {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    translator.offline.shutdown_now();
+                    *control_flow = ControlFlow::Exit;
+                }
+
                 UserEvent::ShowLoadingPopup { anchor } => {
                     if state.downloading_offline {
                         return;
@@ -495,7 +708,7 @@ fn main() {
                     ));
                     popup_win.set_inner_size(LogicalSize::new(POPUP_WIDTH_DIP, 88.0));
                     position_window_near(&popup_win, anchor.0, anchor.1, 8.0, 14.0);
-                    popup_win.set_visible(true);
+                    show_popup(&popup_win, &mut state);
                 }
 
                 UserEvent::OcrFailed { anchor, error_msg } => {
@@ -509,7 +722,7 @@ fn main() {
                     }
                     popup_win.set_inner_size(LogicalSize::new(POPUP_WIDTH_DIP, 92.0));
                     position_window_near(&popup_win, anchor.0, anchor.1, 8.0, 14.0);
-                    popup_win.set_visible(true);
+                    show_popup(&popup_win, &mut state);
                 }
 
                 UserEvent::ExternalClick => {
@@ -574,7 +787,7 @@ fn main() {
                                 .evaluate_script(&format!("window.__renderError({});", quoted));
                         }
                         if anchor.is_some() {
-                            popup_win.set_visible(true);
+                            show_popup(&popup_win, &mut state);
                         }
                     }
                 }
@@ -625,7 +838,7 @@ fn main() {
                                 quoted
                             ));
                         }
-                        popup_win.set_visible(true);
+                        show_popup(&popup_win, &mut state);
                     } else if cancelled {
                         settings.offline_mode = false;
                         tray_ctrl.item_offline.set_checked(false);
@@ -638,7 +851,7 @@ fn main() {
                             let _ = popup_webview
                                 .evaluate_script(&format!("window.__renderError({});", quoted));
                         }
-                        popup_win.set_visible(true);
+                        show_popup(&popup_win, &mut state);
                     }
                 }
 
@@ -735,6 +948,18 @@ fn main() {
                                     RecorderTarget::Selection => settings.shortcut = sc,
                                 }
                                 settings.save();
+                                #[cfg(target_os = "linux")]
+                                if linux_portal::is_wayland()
+                                    && settings.linux_auto_shortcuts
+                                    && !portal_hotkeys_active.load(Ordering::Relaxed)
+                                {
+                                    let ocr_sc = settings.ocr_shortcut.clone();
+                                    let sel_sc = settings.shortcut.clone();
+                                    std::thread::spawn(move || {
+                                        let _ =
+                                            linux_shortcuts::sync_de_shortcuts(&ocr_sc, &sel_sc);
+                                    });
+                                }
                             }
                             tray_ctrl.refresh_hotkeys(&settings);
                         }

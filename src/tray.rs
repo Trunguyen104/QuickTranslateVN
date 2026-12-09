@@ -25,6 +25,8 @@ pub enum TrayAction {
     ToggleBadge(bool),
     ToggleDoubleCopy(bool),
     ToggleStartup(bool),
+    #[cfg(target_os = "linux")]
+    ToggleLinuxAutoShortcuts(bool),
     Quit,
 }
 
@@ -43,6 +45,8 @@ pub struct TrayController {
     pub item_badge: CheckMenuItem,
     pub item_dbl_copy: CheckMenuItem,
     pub item_startup: CheckMenuItem,
+    #[cfg(target_os = "linux")]
+    pub item_linux_auto_sc: CheckMenuItem,
 
     id_ocr_now: MenuId,
     id_open_vocab: MenuId,
@@ -54,12 +58,22 @@ pub struct TrayController {
     id_badge: MenuId,
     id_dbl_copy: MenuId,
     id_startup: MenuId,
+    #[cfg(target_os = "linux")]
+    id_linux_auto_sc: MenuId,
     id_quit: MenuId,
 }
 
 impl TrayController {
     pub fn new(settings: &AppSettings, proxy: EventLoopProxy<UserEvent>) -> Self {
+        #[cfg(target_os = "linux")]
+        let hotkey_manager = if crate::linux_portal::uses_x11_gdk_backend() {
+            GlobalHotKeyManager::new().ok()
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
         let hotkey_manager = GlobalHotKeyManager::new().ok();
+
         let active_sel_id = Arc::new(AtomicU32::new(0));
         let active_ocr_id = Arc::new(AtomicU32::new(0));
 
@@ -125,6 +139,19 @@ impl TrayController {
         let _ = shortcut_submenu.append(&item_change_sel_sc);
         let _ = shortcut_submenu.append(&PredefinedMenuItem::separator());
         let _ = shortcut_submenu.append(&item_reset_sc);
+
+        #[cfg(target_os = "linux")]
+        let item_linux_auto_sc = CheckMenuItem::new(
+            "Tự động cài phím tắt hệ thống (Wayland)",
+            true,
+            settings.linux_auto_shortcuts,
+            None,
+        );
+        #[cfg(target_os = "linux")]
+        if crate::linux_portal::is_wayland() {
+            let _ = shortcut_submenu.append(&PredefinedMenuItem::separator());
+            let _ = shortcut_submenu.append(&item_linux_auto_sc);
+        }
 
         let pack_installed = is_offline_pack_installed();
         let offline_label = if pack_installed {
@@ -196,6 +223,8 @@ impl TrayController {
         let id_badge = item_badge.id().clone();
         let id_dbl_copy = item_dbl_copy.id().clone();
         let id_startup = item_startup.id().clone();
+        #[cfg(target_os = "linux")]
+        let id_linux_auto_sc = item_linux_auto_sc.id().clone();
         let id_quit = item_quit.id().clone();
 
         Self {
@@ -212,6 +241,8 @@ impl TrayController {
             item_badge,
             item_dbl_copy,
             item_startup,
+            #[cfg(target_os = "linux")]
+            item_linux_auto_sc,
             id_ocr_now,
             id_open_vocab,
             id_change_vocab,
@@ -222,6 +253,8 @@ impl TrayController {
             id_badge,
             id_dbl_copy,
             id_startup,
+            #[cfg(target_os = "linux")]
+            id_linux_auto_sc,
             id_quit,
         }
     }
@@ -249,10 +282,18 @@ impl TrayController {
             ))
         } else if id == &self.id_startup {
             Some(TrayAction::ToggleStartup(self.item_startup.is_checked()))
-        } else if id == &self.id_quit {
-            Some(TrayAction::Quit)
         } else {
-            None
+            #[cfg(target_os = "linux")]
+            if id == &self.id_linux_auto_sc {
+                return Some(TrayAction::ToggleLinuxAutoShortcuts(
+                    self.item_linux_auto_sc.is_checked(),
+                ));
+            }
+            if id == &self.id_quit {
+                Some(TrayAction::Quit)
+            } else {
+                None
+            }
         }
     }
 
