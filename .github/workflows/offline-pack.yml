@@ -47,6 +47,8 @@ jobs:
           workspaces: offline-engine
 
       - name: Build Native qtvn-offline Worker
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.4"
         run: cargo build --release --manifest-path offline-engine/Cargo.toml
 
       - name: Stage Worker & Download Quantized MarianMT EN-VI / VI-EN Models (Windows)
