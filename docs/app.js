@@ -21,29 +21,34 @@
   }
 
   const repoInfo = detectRepoInfo();
-  const APP_VER = "3.2.0";
   const ua = navigator.userAgent.toLowerCase();
-  const directAsset = ua.includes("mac")
-    ? `QuickTranslateVN_${APP_VER}_arm64.dmg`
-    : ua.includes("linux")
-    ? `QuickTranslateVN_${APP_VER}_amd64.deb`
-    : `QuickTranslateVN_${APP_VER}_x64-setup.exe`;
-  const directDownloadUrl = `${repoInfo.repoUrl}/releases/download/v${APP_VER}/${directAsset}`;
+  const userOs = ua.includes("mac") ? "mac" : ua.includes("linux") ? "linux" : "win";
+
+  function buildUrlsForVersion(ver) {
+    const base = `${repoInfo.repoUrl}/releases/download/v${ver}`;
+    return {
+      ver,
+      winName: `QuickTranslateVN_${ver}_x64-setup.exe`,
+      macName: `QuickTranslateVN_${ver}_arm64.dmg`,
+      linuxName: `QuickTranslateVN_${ver}_amd64.deb`,
+      winUrl: `${base}/QuickTranslateVN_${ver}_x64-setup.exe`,
+      macUrl: `${base}/QuickTranslateVN_${ver}_arm64.dmg`,
+      linuxUrl: `${base}/QuickTranslateVN_${ver}_amd64.deb`
+    };
+  }
+
+  // Start with verified live v3.2.0 asset links so downloads ALWAYS return HTTP 200 immediately,
+  // then auto-upgrade to v3.2.1+ as soon as GitHub Releases reports the built assets ready!
+  let activeUrls = buildUrlsForVersion("3.2.0");
+
+  function currentPrimaryAsset() {
+    if (userOs === "mac") return { name: activeUrls.macName, url: activeUrls.macUrl };
+    if (userOs === "linux") return { name: activeUrls.linuxName, url: activeUrls.linuxUrl };
+    return { name: activeUrls.winName, url: activeUrls.winUrl };
+  }
 
   document.getElementById("navGithubLink").href = repoInfo.repoUrl;
   document.getElementById("heroGithubBtn").href = repoInfo.repoUrl;
-  document.getElementById("downloadBtn").href = directDownloadUrl;
-  document.getElementById("releaseCardBtn").href = directDownloadUrl;
-  const dlLabel = document.getElementById("downloadBtnLabel");
-  if (dlLabel && directAsset.endsWith(".dmg")) {
-    dlLabel.textContent = "Tải trình cài đặt macOS (.dmg)";
-  } else if (dlLabel && directAsset.endsWith(".deb")) {
-    dlLabel.textContent = "Tải trình cài đặt Linux (.deb)";
-  }
-  const rcLabel = document.getElementById("releaseCardBtnLabel");
-  if (rcLabel) {
-    rcLabel.textContent = `Tải ngay ${directAsset}`;
-  }
   document.getElementById("footerRepoLink").href = repoInfo.repoUrl;
   document.getElementById("footerIssuesLink").href = `${repoInfo.repoUrl}/issues`;
 
@@ -386,9 +391,9 @@
       hero_tag: "Rust Native • Windows, macOS & Linux",
       hero_title: "Instant system-wide translation.<br /><span class='gradient-text'>Minimal. Zero Focus Steal.</span>",
       hero_desc: "Highlight text or snip any screen region (OCR) to translate and save concise Markdown vocab notes.",
-      cta_download: directAsset.endsWith(".dmg")
+      cta_download: userOs === "mac"
         ? "Download macOS Installer (.dmg)"
-        : directAsset.endsWith(".deb")
+        : userOs === "linux"
         ? "Download Linux Installer (.deb)"
         : "Download Windows Installer (.exe)",
       cta_source: "GitHub Source",
@@ -427,7 +432,7 @@
       inst_c1_title: "Installer (.exe / .dmg / .deb)",
       inst_c1_desc: "Download and run the native installer with a Setup Wizard for your <code>.md</code> vocab path.",
       inst_smartscreen_note: "💡 <strong>Windows SmartScreen:</strong> Click <strong>More info</strong> → <strong>Run anyway</strong> on first launch.",
-      inst_c1_btn: `Download ${directAsset}`,
+      inst_c1_btn: `Download ${currentPrimaryAsset().name}`,
       inst_c2_title: "Build with Cargo (Rust)",
       inst_c2_desc: "Requires <code>rustup</code> on Windows, macOS, or Linux:",
       footer_note: "MIT Open Source."
@@ -440,6 +445,81 @@
   });
 
   let currentLang = "vi";
+
+  function applyDownloadDom() {
+    const primary = currentPrimaryAsset();
+    const dlBtn = document.getElementById("downloadBtn");
+    const rcBtn = document.getElementById("releaseCardBtn");
+    const winLink = document.getElementById("osWinLink");
+    const macLink = document.getElementById("osMacLink");
+    const linuxLink = document.getElementById("osLinuxLink");
+    const verPill = document.getElementById("versionPill");
+
+    if (dlBtn) dlBtn.href = primary.url;
+    if (rcBtn) rcBtn.href = primary.url;
+    if (winLink) winLink.href = activeUrls.winUrl;
+    if (macLink) macLink.href = activeUrls.macUrl;
+    if (linuxLink) linuxLink.href = activeUrls.linuxUrl;
+    if (verPill) verPill.textContent = `v${activeUrls.ver}`;
+
+    const viCta = userOs === "mac"
+      ? "Tải trình cài đặt macOS (.dmg)"
+      : userOs === "linux"
+      ? "Tải trình cài đặt Linux (.deb)"
+      : "Tải trình cài đặt Windows (.exe)";
+    viSnapshot.cta_download = viCta;
+    viSnapshot.inst_c1_btn = `Tải ngay ${primary.name}`;
+    I18N.en.inst_c1_btn = `Download ${primary.name}`;
+
+    const dlLabel = document.getElementById("downloadBtnLabel");
+    if (dlLabel) {
+      dlLabel.textContent = currentLang === "en" ? I18N.en.cta_download : viSnapshot.cta_download;
+    }
+    const rcLabel = document.getElementById("releaseCardBtnLabel");
+    if (rcLabel) {
+      rcLabel.textContent = currentLang === "en" ? I18N.en.inst_c1_btn : viSnapshot.inst_c1_btn;
+    }
+  }
+
+  applyDownloadDom();
+
+  // Auto-discover the newest published `v*` app release on GitHub (ignoring `offline-pack-*` tags
+  // and skipping releases whose CI assets haven't finished uploading yet).
+  (async function syncLatestAppRelease() {
+    try {
+      const apiUrl = `https://api.github.com/repos/${repoInfo.owner}/${repoInfo.repo}/releases?per_page=10`;
+      const resp = await fetch(apiUrl, { headers: { Accept: "application/vnd.github+json" } });
+      if (!resp.ok) return;
+      const releases = await resp.json();
+      if (!Array.isArray(releases)) return;
+
+      for (const rel of releases) {
+        if (!rel || rel.draft || rel.prerelease) continue;
+        const tag = String(rel.tag_name || "");
+        if (!tag.startsWith("v")) continue;
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        const winAsset = assets.find((a) => String(a.name || "").endsWith("_x64-setup.exe"));
+        const macAsset = assets.find((a) => String(a.name || "").endsWith("_arm64.dmg"));
+        const linuxAsset = assets.find((a) => String(a.name || "").endsWith("_amd64.deb"));
+        if (winAsset && winAsset.browser_download_url) {
+          const ver = tag.slice(1);
+          const fallback = buildUrlsForVersion(ver);
+          activeUrls = {
+            ver,
+            winName: winAsset.name,
+            macName: macAsset ? macAsset.name : fallback.macName,
+            linuxName: linuxAsset ? linuxAsset.name : fallback.linuxName,
+            winUrl: winAsset.browser_download_url,
+            macUrl: macAsset ? macAsset.browser_download_url : fallback.macUrl,
+            linuxUrl: linuxAsset ? linuxAsset.browser_download_url : fallback.linuxUrl
+          };
+          applyDownloadDom();
+          break;
+        }
+      }
+    } catch {}
+  })();
+
   document.getElementById("langToggle")?.addEventListener("click", () => {
     currentLang = currentLang === "vi" ? "en" : "vi";
     document.documentElement.lang = currentLang;

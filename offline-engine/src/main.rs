@@ -96,7 +96,9 @@ impl MarianDirection {
     }
 
     fn translate_sentence(&mut self, sentence: &str) -> Result<String, String> {
-        let input_ids = self.tokenizer.encode(sentence, self.require_vie_prefix, 256);
+        let input_ids = self
+            .tokenizer
+            .encode(sentence, self.require_vie_prefix, 256);
         let src_len = input_ids.len();
         let attention_mask = vec![1_i64; src_len];
 
@@ -142,11 +144,9 @@ impl MarianDirection {
         for _ in 0..max_new_tokens {
             let dec_len = decoder_ids.len();
 
-            let dec_input_tensor = Tensor::from_array((
-                [1usize, dec_len],
-                decoder_ids.clone().into_boxed_slice(),
-            ))
-            .map_err(|e| e.to_string())?;
+            let dec_input_tensor =
+                Tensor::from_array(([1usize, dec_len], decoder_ids.clone().into_boxed_slice()))
+                    .map_err(|e| e.to_string())?;
 
             let next_token = {
                 let dec_outputs = self

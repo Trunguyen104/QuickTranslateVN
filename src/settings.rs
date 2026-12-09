@@ -55,7 +55,10 @@ impl AppSettings {
     pub fn load() -> Self {
         Self::config_path()
             .and_then(|path| fs::read_to_string(path).ok())
-            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+            .and_then(|raw| {
+                let clean = raw.trim_start_matches('\u{feff}');
+                serde_json::from_str::<Self>(clean).ok()
+            })
             .unwrap_or_default()
     }
 

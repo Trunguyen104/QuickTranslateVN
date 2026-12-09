@@ -73,7 +73,10 @@ pub fn open_vocab_note_in_os(configured: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        Command::new("open").arg(&path).spawn().map_err(|e| e.to_string())?;
+        Command::new("open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
@@ -163,7 +166,10 @@ pub fn pick_vocab_note_path_dialog(current: &str) -> Option<String> {
             dir.replace('"', "\\\""),
             name.replace('"', "\\\"")
         );
-        let out = Command::new("osascript").args(["-e", &script]).output().ok()?;
+        let out = Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .ok()?;
         if out.status.success() {
             let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if !p.is_empty() {
@@ -224,7 +230,11 @@ pub fn append_vocab_note(configured: &str, res: &TranslationResult) -> Result<bo
     append_vocab_note_at(&path, res, &today_ymd())
 }
 
-fn append_vocab_note_at(path: &Path, res: &TranslationResult, date_ymd: &str) -> Result<bool, String> {
+fn append_vocab_note_at(
+    path: &Path,
+    res: &TranslationResult,
+    date_ymd: &str,
+) -> Result<bool, String> {
     ensure_vocab_file_at(path)?;
 
     let term = collapse_single_line(&res.original_text, 120);
@@ -377,7 +387,9 @@ mod tests {
 
         let md = fs::read_to_string(&tmp).unwrap();
         assert!(md.contains("## 2026-12-09"));
-        assert!(md.contains("- **resilient** `/rɪˈzɪliənt/` — *(tính từ)* bền bỉ, có khả năng phục hồi nhanh"));
+        assert!(md.contains(
+            "- **resilient** `/rɪˈzɪliənt/` — *(tính từ)* bền bỉ, có khả năng phục hồi nhanh"
+        ));
         let _ = fs::remove_file(&tmp);
     }
 }

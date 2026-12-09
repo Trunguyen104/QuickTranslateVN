@@ -13,7 +13,7 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION: "3.2.0"
+  APP_VERSION: "3.2.1"
 
 jobs:
   build:
@@ -71,7 +71,11 @@ jobs:
             choco install nsis -y
             $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
           }
-          & $makensis /DAPP_VERSION=${{ env.APP_VERSION }} installer/windows/installer.nsi
+          $ico = Get-ChildItem "target/release/build/*/out/QuickTranslateVN.ico" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($ico) {
+            Copy-Item $ico.FullName "installer/windows/QuickTranslateVN.ico" -Force
+          }
+          & $makensis /INPUTCHARSET UTF8 /DAPP_VERSION=${{ env.APP_VERSION }} installer/windows/installer.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item "installer/windows/QuickTranslateVN_${{ env.APP_VERSION }}_x64-setup.exe" "QuickTranslateVN_${{ env.APP_VERSION }}_x64-setup.exe" -Force
 
@@ -98,8 +102,8 @@ jobs:
             <key>CFBundleName</key><string>QuickTranslateVN</string>
             <key>CFBundleDisplayName</key><string>QuickTranslateVN</string>
             <key>CFBundleIdentifier</key><string>io.github.trunguyen104.quicktranslatevn</string>
-            <key>CFBundleVersion</key><string>3.2.0</string>
-            <key>CFBundleShortVersionString</key><string>3.2.0</string>
+            <key>CFBundleVersion</key><string>${{ env.APP_VERSION }}</string>
+            <key>CFBundleShortVersionString</key><string>${{ env.APP_VERSION }}</string>
             <key>CFBundleExecutable</key><string>QuickTranslateVN</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>LSUIElement</key><true/>
@@ -177,6 +181,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          make_latest: true
           files: |
             release_assets/QuickTranslateVN*
             release_assets/SHA256SUMS.txt

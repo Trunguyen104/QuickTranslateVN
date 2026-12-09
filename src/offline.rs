@@ -113,8 +113,8 @@ fn download_and_install_blocking(
     proxy: &EventLoopProxy<UserEvent>,
     cancel_flag: &AtomicBool,
 ) -> Result<(), String> {
-    let target_dir =
-        app_offline_dir().ok_or_else(|| "Không xác định được thư mục dữ liệu cục bộ".to_string())?;
+    let target_dir = app_offline_dir()
+        .ok_or_else(|| "Không xác định được thư mục dữ liệu cục bộ".to_string())?;
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Không thể tạo thư mục OfflinePack: {}", e))?;
 
@@ -162,8 +162,7 @@ fn download_and_install_blocking(
     };
 
     let mut reader = resp.into_reader();
-    let mut out_file =
-        File::create(&part_path).map_err(|e| format!("Lỗi ghi tệp tạm: {}", e))?;
+    let mut out_file = File::create(&part_path).map_err(|e| format!("Lỗi ghi tệp tạm: {}", e))?;
 
     let mut buf = vec![0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
@@ -243,7 +242,9 @@ pub fn extract_tar_gz<R: Read>(reader: R, dest_dir: &Path) -> Result<(), String>
     let mut pending_long_name: Option<String> = None;
 
     loop {
-        if !read_exact_or_eof(&mut gz, &mut header).map_err(|e| format!("Lỗi giải nén gzip: {}", e))? {
+        if !read_exact_or_eof(&mut gz, &mut header)
+            .map_err(|e| format!("Lỗi giải nén gzip: {}", e))?
+        {
             break;
         }
         if header.iter().all(|&b| b == 0) {
@@ -314,14 +315,8 @@ pub fn extract_tar_gz<R: Read>(reader: R, dest_dir: &Path) -> Result<(), String>
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let fname = full_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
-                if fname == "qtvn-offline"
-                    || fname.ends_with(".dylib")
-                    || fname.contains(".so")
-                {
+                let fname = full_path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if fname == "qtvn-offline" || fname.ends_with(".dylib") || fname.contains(".so") {
                     let _ = fs::set_permissions(&full_path, fs::Permissions::from_mode(0o755));
                 }
             }
@@ -343,7 +338,12 @@ fn read_exact_or_eof<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<bool> {
     while read_total < buf.len() {
         match r.read(&mut buf[read_total..])? {
             0 if read_total == 0 => return Ok(false),
-            0 => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated tar block")),
+            0 => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated tar block",
+                ))
+            }
             n => read_total += n,
         }
     }
@@ -468,8 +468,8 @@ impl ActiveWorker {
     }
 
     fn request(&mut self, text: &str, target: &str) -> Result<WorkerResp, String> {
-        let payload = serde_json::to_string(&WorkerReq { text, target })
-            .map_err(|e| e.to_string())?;
+        let payload =
+            serde_json::to_string(&WorkerReq { text, target }).map_err(|e| e.to_string())?;
         writeln!(self.stdin, "{}", payload)
             .map_err(|e| format!("Nhân Offline đã đóng kết nối: {}", e))?;
         self.stdin
@@ -494,7 +494,10 @@ impl ActiveWorker {
         writeln!(self.stdin, "WARM").map_err(|e| e.to_string())?;
         self.stdin.flush().map_err(|e| e.to_string())?;
         let mut line = String::new();
-        let n = self.stdout.read_line(&mut line).map_err(|e| e.to_string())?;
+        let n = self
+            .stdout
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
         if n == 0 {
             return Err("Nhân Offline đóng khi khởi động ấm".to_string());
         }
