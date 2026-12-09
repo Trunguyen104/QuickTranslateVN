@@ -28,7 +28,7 @@
     : ua.includes("linux")
     ? `QuickTranslateVN_${APP_VER}_amd64.deb`
     : `QuickTranslateVN_${APP_VER}_x64-setup.exe`;
-  const directDownloadUrl = `${repoInfo.repoUrl}/releases/latest/download/${directAsset}`;
+  const directDownloadUrl = `${repoInfo.repoUrl}/releases/download/v${APP_VER}/${directAsset}`;
 
   document.getElementById("navGithubLink").href = repoInfo.repoUrl;
   document.getElementById("heroGithubBtn").href = repoInfo.repoUrl;
@@ -392,6 +392,7 @@
         ? "Download Linux Installer (.deb)"
         : "Download Windows Installer (.exe)",
       cta_source: "GitHub Source",
+      os_other: "Other platforms:",
       stat_size: "Native binary",
       stat_ram: "Idle RAM",
       stat_deps: "Optional OCR & NMT",

@@ -123,6 +123,7 @@ jobs:
         with:
           tag_name: offline-pack-v1
           name: "Offline Translation Pack v1 (EN ↔ VI Quantized ONNX)"
+          make_latest: false
           files: |
             offline_assets/offline-pack-*
             offline_assets/SHA256SUMS-offline.txt
