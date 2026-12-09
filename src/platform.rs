@@ -44,6 +44,8 @@ impl SingleInstanceGuard {
                     // Check if process is still alive via `kill -0 <pid>`
                     let alive = std::process::Command::new("kill")
                         .args(["-0", &pid.to_string()])
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
                         .status()
                         .map(|s| s.success())
                         .unwrap_or(false);

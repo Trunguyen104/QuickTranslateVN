@@ -80,6 +80,17 @@ struct AppState {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        // On Wayland distros (Fedora Workstation, Ubuntu), `tao`'s raw-window-handle returns
+        // `WindowHandleError::Unavailable` and client-side `set_outer_position` is ignored.
+        // Prefer Xwayland (`GDK_BACKEND=x11`) when X11 `DISPLAY` is available so WebView2/WebKitGTK,
+        // cursor-near popup placement, and global hooks work reliably.
+        if std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
+            std::env::set_var("GDK_BACKEND", "x11");
+        }
+    }
+
     let Some(_instance_guard) = SingleInstanceGuard::try_acquire() else {
         return;
     };
@@ -106,14 +117,16 @@ fn main() {
 
     let badge_win = build_overlay_window(&event_loop, "QuickTranslateVN_Badge", 38.0, 38.0, true);
     let badge_ipc_proxy = proxy.clone();
-    let _badge_webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_transparent(true)
-        .with_html(BADGE_HTML)
-        .with_ipc_handler(move |req| {
-            let _ = badge_ipc_proxy.send_event(UserEvent::IpcMessage(req.body().to_string()));
-        })
-        .build(&badge_win)
-        .expect("failed to build badge webview");
+    let _badge_webview = build_webview_for_window(
+        WebViewBuilder::new_with_web_context(&mut web_context)
+            .with_transparent(true)
+            .with_html(BADGE_HTML)
+            .with_ipc_handler(move |req| {
+                let _ = badge_ipc_proxy.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            }),
+        &badge_win,
+    )
+    .expect("failed to build badge webview");
 
     let popup_win = build_overlay_window(
         &event_loop,
@@ -123,40 +136,47 @@ fn main() {
         true,
     );
     let popup_ipc_proxy = proxy.clone();
-    let popup_webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_transparent(true)
-        .with_html(POPUP_HTML)
-        .with_ipc_handler(move |req| {
-            let _ = popup_ipc_proxy.send_event(UserEvent::IpcMessage(req.body().to_string()));
-        })
-        .build(&popup_win)
-        .expect("failed to build popup webview");
+    let popup_webview = build_webview_for_window(
+        WebViewBuilder::new_with_web_context(&mut web_context)
+            .with_transparent(true)
+            .with_html(POPUP_HTML)
+            .with_ipc_handler(move |req| {
+                let _ = popup_ipc_proxy.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            }),
+        &popup_win,
+    )
+    .expect("failed to build popup webview");
 
     #[cfg(target_os = "windows")]
     let (ocr_win, ocr_webview) = {
         let ow = build_overlay_window(&event_loop, "QuickTranslateVN_OcrSnip", 800.0, 600.0, false);
         let op = proxy.clone();
-        let wv = WebViewBuilder::new_with_web_context(&mut web_context)
-            .with_transparent(true)
-            .with_html(OCR_OVERLAY_HTML)
-            .with_ipc_handler(move |req| {
-                let _ = op.send_event(UserEvent::IpcMessage(req.body().to_string()));
-            })
-            .build(&ow)
-            .expect("failed to build OCR snipping webview");
+        let wv = build_webview_for_window(
+            WebViewBuilder::new_with_web_context(&mut web_context)
+                .with_transparent(true)
+                .with_html(OCR_OVERLAY_HTML)
+                .with_ipc_handler(move |req| {
+                    let _ = op.send_event(UserEvent::IpcMessage(req.body().to_string()));
+                }),
+            &ow,
+        )
+        .expect("failed to build OCR snipping webview");
         (ow, wv)
     };
 
     let shortcut_win = build_shortcut_dialog_window(&event_loop);
     let shortcut_win_id = shortcut_win.id();
     let shortcut_ipc_proxy = proxy.clone();
-    let shortcut_webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_html(SHORTCUT_HTML)
-        .with_ipc_handler(move |req| {
-            let _ = shortcut_ipc_proxy.send_event(UserEvent::IpcMessage(req.body().to_string()));
-        })
-        .build(&shortcut_win)
-        .expect("failed to build shortcut recorder webview");
+    let shortcut_webview = build_webview_for_window(
+        WebViewBuilder::new_with_web_context(&mut web_context)
+            .with_html(SHORTCUT_HTML)
+            .with_ipc_handler(move |req| {
+                let _ =
+                    shortcut_ipc_proxy.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            }),
+        &shortcut_win,
+    )
+    .expect("failed to build shortcut recorder webview");
 
     #[cfg(target_os = "windows")]
     let popup_hwnd = {
@@ -870,6 +890,25 @@ fn main() {
             _ => {}
         }
     });
+}
+
+fn build_webview_for_window(
+    builder: WebViewBuilder<'_>,
+    window: &tao::window::Window,
+) -> wry::Result<wry::WebView> {
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        if let Some(vbox) = window.default_vbox() {
+            return builder.build_gtk(vbox);
+        }
+        builder.build_gtk(window.gtk_window())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        builder.build(window)
+    }
 }
 
 fn spawn_vocab_path_picker(
