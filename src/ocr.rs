@@ -666,6 +666,17 @@ mod linux_ocr {
             }
         };
 
+        struct PortalFileGuard(Option<PathBuf>);
+        impl Drop for PortalFileGuard {
+            fn drop(&mut self) {
+                if let Some(p) = self.0.take() {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
+        let _portal_guard =
+            PortalFileGuard((captured_path != tmp_img).then(|| captured_path.clone()));
+
         let cap_str = captured_path.to_string_lossy().to_string();
         let lang = tesseract_lang_arg();
         let out = Command::new("tesseract")
@@ -674,10 +685,6 @@ mod linux_ocr {
             .map_err(|_| {
                 "Không thể chạy `tesseract`. Hãy cài gói `tesseract` / `tesseract-ocr`.".to_string()
             })?;
-
-        if captured_path != tmp_img && captured_path.starts_with(std::env::temp_dir()) {
-            let _ = fs::remove_file(&captured_path);
-        }
 
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if text.is_empty() {
