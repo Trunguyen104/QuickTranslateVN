@@ -21,6 +21,7 @@ pub fn interactive_capture_and_ocr() -> Result<String, String> {
 mod windows_ocr {
     use std::mem::{size_of, zeroed};
     use std::ptr::null_mut;
+    use std::sync::OnceLock;
     use windows::core::HSTRING;
     use windows::Globalization::Language;
     use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
@@ -31,6 +32,18 @@ mod windows_ocr {
         GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
         SRCCOPY,
     };
+
+    fn cached_ocr_engine() -> Option<&'static OcrEngine> {
+        static ENGINE: OnceLock<Option<OcrEngine>> = OnceLock::new();
+        ENGINE
+            .get_or_init(|| {
+                Language::CreateLanguage(&HSTRING::from("en-US"))
+                    .ok()
+                    .and_then(|l| OcrEngine::TryCreateFromLanguage(&l).ok())
+                    .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
+            })
+            .as_ref()
+    }
 
     pub fn capture_and_recognize_win(x: i32, y: i32, w: i32, h: i32) -> Result<String, String> {
         if w < 8 || h < 8 {
@@ -58,14 +71,9 @@ mod windows_ocr {
         )
         .map_err(|e| format!("Lỗi khởi tạo SoftwareBitmap: {}", e))?;
 
-        // Prefer English OCR language pack for reading foreign text; fallback to user's installed Windows OCR language
-        let en_lang = Language::CreateLanguage(&HSTRING::from("en-US")).ok();
-        let engine = en_lang
-            .and_then(|l| OcrEngine::TryCreateFromLanguage(&l).ok())
-            .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
-            .ok_or_else(|| {
-                "Windows chưa bật gói ngôn ngữ OCR cơ bản (English / User Language).".to_string()
-            })?;
+        let engine = cached_ocr_engine().ok_or_else(|| {
+            "Windows chưa bật gói ngôn ngữ OCR cơ bản (English / User Language).".to_string()
+        })?;
 
         let ocr_result = engine
             .RecognizeAsync(&software_bmp)

@@ -5,11 +5,13 @@ mod cleaner;
 mod hooks;
 mod icon;
 mod ocr;
+mod offline;
 mod platform;
 mod settings;
 mod shortcut;
 mod translator;
 mod tray;
+mod vocab;
 mod window_ext;
 
 use arboard::Clipboard;
@@ -35,13 +37,14 @@ use crate::shortcut::format_shortcut_label;
 use crate::translator::Translator;
 use crate::tray::{TrayAction, TrayController};
 use crate::window_ext::{
-    build_overlay_window, build_shortcut_dialog_window, center_window_on_primary,
-    position_window_near, POPUP_WIDTH_DIP,
+    build_overlay_window, build_setup_dialog_window, build_shortcut_dialog_window,
+    center_window_on_primary, position_window_near, POPUP_WIDTH_DIP,
 };
 
 const BADGE_HTML: &str = include_str!("ui_badge.html");
 const POPUP_HTML: &str = include_str!("ui_popup.html");
 const SHORTCUT_HTML: &str = include_str!("ui_shortcut.html");
+const SETUP_HTML: &str = include_str!("ui_setup.html");
 #[cfg(target_os = "windows")]
 const OCR_OVERLAY_HTML: &str = include_str!("ui_ocr_overlay.html");
 
@@ -51,6 +54,8 @@ struct IpcCmd {
     height: Option<f64>,
     pinned: Option<bool>,
     shortcut: Option<String>,
+    path: Option<String>,
+    startup: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,6 +70,8 @@ struct AppState {
     badge_hide_deadline: Option<Instant>,
     popup_anchor: (i32, i32),
     is_pinned: bool,
+    downloading_offline: bool,
+    download_cancel_flag: Option<Arc<AtomicBool>>,
     recorder_target: Option<RecorderTarget>,
     #[cfg(target_os = "windows")]
     ocr_start_pt: (i32, i32),
@@ -72,6 +79,7 @@ struct AppState {
     translated_text: String,
     source_lang: String,
     target_lang: String,
+    last_result: Option<translator::TranslationResult>,
 }
 
 fn main() {
@@ -80,6 +88,10 @@ fn main() {
     };
 
     let mut settings = AppSettings::load();
+    if settings.offline_mode && !offline::is_offline_pack_installed() {
+        settings.offline_mode = false;
+        settings.save();
+    }
     let mut event_loop_builder = EventLoopBuilder::<UserEvent>::with_user_event();
     #[allow(unused_mut)]
     let mut event_loop = event_loop_builder.build();
@@ -149,6 +161,34 @@ fn main() {
         .build(&shortcut_win)
         .expect("failed to build shortcut recorder webview");
 
+    let setup_win = build_setup_dialog_window(&event_loop);
+    let setup_win_id = setup_win.id();
+    let setup_ipc_proxy = proxy.clone();
+    let setup_webview = WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_html(SETUP_HTML)
+        .with_ipc_handler(move |req| {
+            let _ = setup_ipc_proxy.send_event(UserEvent::IpcMessage(req.body().to_string()));
+        })
+        .build(&setup_win)
+        .expect("failed to build setup dialog webview");
+
+    let force_setup = std::env::args().any(|a| a == "--setup");
+    if force_setup || !settings.setup_completed {
+        let cur_vocab = vocab::resolve_vocab_note_path(&settings.vocab_note_path)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if let Ok(path_json) = serde_json::to_string(&cur_vocab) {
+            let _ = setup_webview.evaluate_script(&format!(
+                "window.__setSetupState({}, {});",
+                path_json,
+                AppSettings::is_startup_enabled()
+            ));
+        }
+        center_window_on_primary(&setup_win);
+        setup_win.set_visible(true);
+        setup_win.set_focus();
+    }
+
     let switches = Arc::new(HookSwitches {
         enable_badge: AtomicBool::new(settings.show_floating_badge),
         enable_double_copy: AtomicBool::new(settings.enable_double_copy),
@@ -156,6 +196,9 @@ fn main() {
     start_global_hooks(proxy.clone(), switches.clone());
 
     let translator = Arc::new(Translator::new());
+    if settings.offline_mode {
+        warm_up_offline_async(&translator);
+    }
     let req_counter = Arc::new(AtomicU64::new(0));
     let busy_capturing = Arc::new(AtomicBool::new(false));
     let mut state = AppState {
@@ -168,7 +211,16 @@ fn main() {
 
     event_loop.run(move |event, _, control_flow| {
         let _ = (&_instance_guard, &web_context);
-        *control_flow = match state.badge_hide_deadline {
+        let offline_dl = translator
+            .offline
+            .next_idle_deadline(offline::OFFLINE_IDLE_TIMEOUT);
+        let next_deadline = match (state.badge_hide_deadline, offline_dl) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        *control_flow = match next_deadline {
             Some(dl) => ControlFlow::WaitUntil(dl),
             None => ControlFlow::Wait,
         };
@@ -178,6 +230,17 @@ fn main() {
                 match action {
                     TrayAction::TriggerOcrNow => {
                         let _ = proxy.send_event(UserEvent::HotkeyOcr);
+                    }
+                    TrayAction::OpenVocabNote => {
+                        let _ = vocab::open_vocab_note_in_os(&settings.vocab_note_path);
+                    }
+                    TrayAction::ChangeVocabPath => {
+                        if let Some(chosen) = vocab::pick_vocab_note_path_dialog(&settings.vocab_note_path) {
+                            settings.vocab_note_path = chosen;
+                            settings.setup_completed = true;
+                            settings.save();
+                            let _ = vocab::ensure_vocab_file_exists(&settings.vocab_note_path);
+                        }
                     }
                     TrayAction::OpenOcrShortcutRecorder
                     | TrayAction::OpenSelectionShortcutRecorder => {
@@ -210,6 +273,45 @@ fn main() {
                         settings.save();
                         tray_ctrl.refresh_hotkeys(&settings);
                     }
+                    TrayAction::ToggleOffline(enabled) => {
+                        if enabled {
+                            if offline::is_offline_pack_installed() {
+                                settings.offline_mode = true;
+                                settings.save();
+                                tray_ctrl.refresh_offline_label(true);
+                                tray_ctrl.refresh_hotkeys(&settings);
+                                warm_up_offline_async(&translator);
+                            } else if !state.downloading_offline {
+                                // Only download from GitHub when user opts into Offline mode
+                                state.downloading_offline = true;
+                                let cancel_flag = Arc::new(AtomicBool::new(false));
+                                state.download_cancel_flag = Some(cancel_flag.clone());
+
+                                let anchor = get_cursor_physical_pos();
+                                state.popup_anchor = anchor;
+                                let _ = popup_webview.evaluate_script(
+                                    "window.__renderDownloadProgress(0, 0, 0, 'Đang kết nối GitHub Releases...');",
+                                );
+                                popup_win.set_inner_size(LogicalSize::new(POPUP_WIDTH_DIP, 118.0));
+                                position_window_near(&popup_win, anchor.0, anchor.1, 8.0, 14.0);
+                                popup_win.set_visible(true);
+
+                                offline::spawn_github_pack_downloader(proxy.clone(), cancel_flag);
+                            } else {
+                                popup_win.set_visible(true);
+                            }
+                        } else {
+                            if let Some(flag) = state.download_cancel_flag.take() {
+                                flag.store(true, Ordering::SeqCst);
+                            }
+                            state.downloading_offline = false;
+                            settings.offline_mode = false;
+                            settings.save();
+                            translator.offline.shutdown_now();
+                            trim_idle_memory();
+                            tray_ctrl.refresh_hotkeys(&settings);
+                        }
+                    }
                     TrayAction::ToggleBadge(enabled) => {
                         settings.show_floating_badge = enabled;
                         switches.enable_badge.store(enabled, Ordering::Relaxed);
@@ -226,6 +328,10 @@ fn main() {
                         AppSettings::set_startup_enabled(enabled);
                     }
                     TrayAction::Quit => {
+                        if let Some(flag) = state.download_cancel_flag.take() {
+                            flag.store(true, Ordering::SeqCst);
+                        }
+                        translator.offline.shutdown_now();
                         *control_flow = ControlFlow::Exit;
                         return;
                     }
@@ -244,12 +350,30 @@ fn main() {
                 tray_ctrl.refresh_hotkeys(&settings);
             }
 
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::CloseRequested,
+                ..
+            } if window_id == setup_win_id => {
+                setup_win.set_visible(false);
+                if !settings.setup_completed {
+                    settings.setup_completed = true;
+                    settings.save();
+                }
+            }
+
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                 if let Some(dl) = state.badge_hide_deadline {
                     if Instant::now() >= dl {
                         badge_win.set_visible(false);
                         state.badge_hide_deadline = None;
                     }
+                }
+                if translator
+                    .offline
+                    .shutdown_if_idle(offline::OFFLINE_IDLE_TIMEOUT)
+                {
+                    trim_idle_memory();
                 }
             }
 
@@ -275,12 +399,14 @@ fn main() {
                 UserEvent::BadgeClicked => {
                     badge_win.set_visible(false);
                     state.badge_hide_deadline = None;
-                    spawn_capture_worker(
+                    spawn_capture_and_translate_worker(
                         state.badge_anchor,
                         false,
                         settings.clean_pdf_line_breaks,
+                        settings.offline_mode,
                         &req_counter,
                         &busy_capturing,
+                        &translator,
                         &proxy,
                     );
                 }
@@ -289,12 +415,14 @@ fn main() {
                     if !shortcut_win.is_visible() {
                         badge_win.set_visible(false);
                         state.badge_hide_deadline = None;
-                        spawn_capture_worker(
+                        spawn_capture_and_translate_worker(
                             get_cursor_physical_pos(),
                             false,
                             settings.clean_pdf_line_breaks,
+                            settings.offline_mode,
                             &req_counter,
                             &busy_capturing,
+                            &translator,
                             &proxy,
                         );
                     }
@@ -323,16 +451,21 @@ fn main() {
                     {
                         let rid = req_counter.fetch_add(1, Ordering::SeqCst) + 1;
                         let prx = proxy.clone();
+                        let tr = translator.clone();
                         let clean_pdf = settings.clean_pdf_line_breaks;
+                        let prefer_off = settings.offline_mode;
                         std::thread::spawn(move || match ocr::interactive_capture_and_ocr() {
                             Ok(raw) => {
                                 let cleaned = cleaner::clean_text(&raw, clean_pdf);
                                 if !cleaned.is_empty() {
-                                    let _ = prx.send_event(UserEvent::TextCaptured {
-                                        req_id: rid,
-                                        anchor: get_cursor_physical_pos(),
-                                        cleaned_text: cleaned,
-                                    });
+                                    dispatch_captured_text(
+                                        rid,
+                                        get_cursor_physical_pos(),
+                                        cleaned,
+                                        prefer_off,
+                                        &tr,
+                                        &prx,
+                                    );
                                 }
                             }
                             Err(msg) if !msg.is_empty() => {
@@ -350,31 +483,37 @@ fn main() {
                     if !shortcut_win.is_visible() {
                         badge_win.set_visible(false);
                         state.badge_hide_deadline = None;
-                        spawn_capture_worker(
+                        spawn_capture_and_translate_worker(
                             (x, y),
                             true,
                             settings.clean_pdf_line_breaks,
+                            settings.offline_mode,
                             &req_counter,
                             &busy_capturing,
+                            &translator,
                             &proxy,
                         );
                     }
                 }
 
-                UserEvent::TextCaptured {
-                    req_id,
-                    anchor,
-                    cleaned_text,
-                } => {
+                UserEvent::ShowLoadingPopup { anchor } => {
+                    if state.downloading_offline {
+                        return;
+                    }
                     state.popup_anchor = anchor;
-                    let _ = popup_webview.evaluate_script("window.__renderLoading();");
+                    let _ = popup_webview.evaluate_script(&format!(
+                        "window.__renderLoading({});",
+                        settings.offline_mode
+                    ));
                     popup_win.set_inner_size(LogicalSize::new(POPUP_WIDTH_DIP, 88.0));
                     position_window_near(&popup_win, anchor.0, anchor.1, 8.0, 14.0);
                     popup_win.set_visible(true);
-                    spawn_translation_worker(req_id, cleaned_text, None, &translator, &proxy);
                 }
 
                 UserEvent::OcrFailed { anchor, error_msg } => {
+                    if state.downloading_offline {
+                        return;
+                    }
                     state.popup_anchor = anchor;
                     if let Ok(quoted) = serde_json::to_string(&error_msg) {
                         let _ = popup_webview
@@ -388,7 +527,7 @@ fn main() {
                 UserEvent::ExternalClick => {
                     badge_win.set_visible(false);
                     state.badge_hide_deadline = None;
-                    if !state.is_pinned && popup_win.is_visible() {
+                    if !state.is_pinned && !state.downloading_offline && popup_win.is_visible() {
                         popup_win.set_visible(false);
                         trim_idle_memory();
                     }
@@ -403,7 +542,7 @@ fn main() {
                     }
                     badge_win.set_visible(false);
                     state.badge_hide_deadline = None;
-                    if !state.is_pinned && popup_win.is_visible() {
+                    if !state.is_pinned && !state.downloading_offline && popup_win.is_visible() {
                         popup_win.set_visible(false);
                         trim_idle_memory();
                     }
@@ -411,33 +550,103 @@ fn main() {
 
                 UserEvent::TranslationCompleted {
                     req_id,
+                    anchor,
                     payload_json,
                 } => {
+                    if state.downloading_offline {
+                        return;
+                    }
                     if req_id == req_counter.load(Ordering::SeqCst) {
+                        if let Some(anc) = anchor {
+                            state.popup_anchor = anc;
+                            position_window_near(&popup_win, anc.0, anc.1, 8.0, 14.0);
+                        }
                         if let Ok(parsed) =
                             serde_json::from_str::<translator::TranslationResult>(&payload_json)
                         {
+                            let saved = vocab::is_entry_saved(
+                                &settings.vocab_note_path,
+                                &parsed.original_text,
+                            );
                             state.original_text = parsed.original_text.clone();
                             state.translated_text = parsed.translated_text.clone();
                             state.source_lang = parsed.source_lang.clone();
                             state.target_lang = parsed.target_lang.clone();
+                            state.last_result = Some(parsed);
                             let _ = popup_webview.evaluate_script(&format!(
-                                "window.__renderResult({});",
-                                payload_json
+                                "window.__renderResult({}); window.__setBookmarked({});",
+                                payload_json, saved
                             ));
                         } else if let Ok(quoted) = serde_json::to_string(&payload_json) {
                             let _ = popup_webview
                                 .evaluate_script(&format!("window.__renderError({});", quoted));
                         }
+                        if anchor.is_some() {
+                            popup_win.set_visible(true);
+                        }
                     }
                 }
 
                 UserEvent::TtsAudioReady { data_uri } => {
-                    if popup_win.is_visible() {
+                    if popup_win.is_visible() && !settings.offline_mode {
                         if let Ok(quoted) = serde_json::to_string(&data_uri) {
                             let _ = popup_webview
                                 .evaluate_script(&format!("window.__playAudio({});", quoted));
                         }
+                    }
+                }
+
+                UserEvent::OfflineDownloadProgress {
+                    percent,
+                    downloaded_mb,
+                    total_mb,
+                    status_text,
+                } => {
+                    if state.downloading_offline {
+                        if let Ok(st_json) = serde_json::to_string(&status_text) {
+                            let _ = popup_webview.evaluate_script(&format!(
+                                "window.__renderDownloadProgress({}, {:.2}, {:.2}, {});",
+                                percent, downloaded_mb, total_mb, st_json
+                            ));
+                        }
+                    }
+                }
+
+                UserEvent::OfflineDownloadFinished {
+                    ok,
+                    cancelled,
+                    message,
+                } => {
+                    state.downloading_offline = false;
+                    state.download_cancel_flag = None;
+
+                    if ok {
+                        settings.offline_mode = true;
+                        settings.save();
+                        tray_ctrl.item_offline.set_checked(true);
+                        tray_ctrl.refresh_offline_label(true);
+                        tray_ctrl.refresh_hotkeys(&settings);
+                        warm_up_offline_async(&translator);
+                        if let Ok(quoted) = serde_json::to_string(&message) {
+                            let _ = popup_webview.evaluate_script(&format!(
+                                "window.__renderDownloadSuccess({});",
+                                quoted
+                            ));
+                        }
+                        popup_win.set_visible(true);
+                    } else if cancelled {
+                        settings.offline_mode = false;
+                        tray_ctrl.item_offline.set_checked(false);
+                        popup_win.set_visible(false);
+                        trim_idle_memory();
+                    } else {
+                        settings.offline_mode = false;
+                        tray_ctrl.item_offline.set_checked(false);
+                        if let Ok(quoted) = serde_json::to_string(&message) {
+                            let _ = popup_webview
+                                .evaluate_script(&format!("window.__renderError({});", quoted));
+                        }
+                        popup_win.set_visible(true);
                     }
                 }
 
@@ -466,18 +675,18 @@ fn main() {
                             if rw >= 10 && rh >= 10 {
                                 let rid = req_counter.fetch_add(1, Ordering::SeqCst) + 1;
                                 let prx = proxy.clone();
+                                let tr = translator.clone();
                                 let clean_pdf = settings.clean_pdf_line_breaks;
+                                let prefer_off = settings.offline_mode;
                                 std::thread::spawn(move || {
-                                    std::thread::sleep(Duration::from_millis(40));
+                                    std::thread::sleep(Duration::from_millis(30));
                                     match ocr::capture_rect_and_ocr(rx, ry, rw, rh) {
                                         Ok(raw_ocr) => {
                                             let cleaned = cleaner::clean_text(&raw_ocr, clean_pdf);
                                             if !cleaned.is_empty() {
-                                                let _ = prx.send_event(UserEvent::TextCaptured {
-                                                    req_id: rid,
-                                                    anchor: end_pt,
-                                                    cleaned_text: cleaned,
-                                                });
+                                                dispatch_captured_text(
+                                                    rid, end_pt, cleaned, prefer_off, &tr, &prx,
+                                                );
                                             }
                                         }
                                         Err(err_msg) => {
@@ -533,25 +742,50 @@ fn main() {
                             }
                         }
                         "swap_lang" => {
-                            if !state.original_text.is_empty() {
+                            if !state.original_text.is_empty() && !state.downloading_offline {
                                 let next_target = if state.target_lang == "vi" {
                                     "en"
                                 } else {
                                     "vi"
                                 };
-                                let _ = popup_webview.evaluate_script("window.__renderLoading();");
-                                let rid = req_counter.fetch_add(1, Ordering::SeqCst) + 1;
-                                spawn_translation_worker(
-                                    rid,
-                                    state.original_text.clone(),
-                                    Some(next_target.to_string()),
-                                    &translator,
-                                    &proxy,
-                                );
+                                if let Some(cached) = translator.get_cached(
+                                    &state.original_text,
+                                    Some(next_target),
+                                    settings.offline_mode,
+                                ) {
+                                    let saved = vocab::is_entry_saved(
+                                        &settings.vocab_note_path,
+                                        &cached.original_text,
+                                    );
+                                    state.translated_text = cached.translated_text.clone();
+                                    state.source_lang = cached.source_lang.clone();
+                                    state.target_lang = cached.target_lang.clone();
+                                    if let Ok(json) = serde_json::to_string(&cached) {
+                                        let _ = popup_webview.evaluate_script(&format!(
+                                            "window.__renderResult({}); window.__setBookmarked({});",
+                                            json, saved
+                                        ));
+                                    }
+                                    state.last_result = Some(cached);
+                                } else {
+                                    let _ = popup_webview.evaluate_script(&format!(
+                                        "window.__renderLoading({});",
+                                        settings.offline_mode
+                                    ));
+                                    let rid = req_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                                    spawn_translation_worker(
+                                        rid,
+                                        state.original_text.clone(),
+                                        Some(next_target.to_string()),
+                                        settings.offline_mode,
+                                        &translator,
+                                        &proxy,
+                                    );
+                                }
                             }
                         }
                         "speak" => {
-                            if !state.original_text.is_empty() {
+                            if !state.original_text.is_empty() && !settings.offline_mode {
                                 let tr = translator.clone();
                                 let orig = state.original_text.clone();
                                 let lang = state.source_lang.clone();
@@ -563,6 +797,38 @@ fn main() {
                                     }
                                 });
                             }
+                        }
+                        "save_note" => {
+                            if let Some(res) = state.last_result.as_ref() {
+                                if vocab::append_vocab_note(&settings.vocab_note_path, res).is_ok() {
+                                    let _ = popup_webview
+                                        .evaluate_script("window.__setBookmarked(true);");
+                                }
+                            }
+                        }
+                        "setup_browse" => {
+                            let cur = msg.path.as_deref().unwrap_or(&settings.vocab_note_path);
+                            if let Some(chosen) = vocab::pick_vocab_note_path_dialog(cur) {
+                                if let Ok(quoted) = serde_json::to_string(&chosen) {
+                                    let _ = setup_webview.evaluate_script(&format!(
+                                        "window.__setSetupPath({});",
+                                        quoted
+                                    ));
+                                }
+                            }
+                        }
+                        "setup_save" => {
+                            if let Some(p) = msg.path {
+                                settings.vocab_note_path = p.trim().to_string();
+                            }
+                            if let Some(st) = msg.startup {
+                                AppSettings::set_startup_enabled(st);
+                                tray_ctrl.item_startup.set_checked(st);
+                            }
+                            settings.setup_completed = true;
+                            settings.save();
+                            let _ = vocab::ensure_vocab_file_exists(&settings.vocab_note_path);
+                            setup_win.set_visible(false);
                         }
                         "copy" => {
                             if !state.translated_text.is_empty() {
@@ -584,7 +850,17 @@ fn main() {
                         "pin" => {
                             state.is_pinned = msg.pinned.unwrap_or(false);
                         }
+                        "cancel_download" => {
+                            if let Some(flag) = state.download_cancel_flag.take() {
+                                flag.store(true, Ordering::SeqCst);
+                            }
+                        }
                         "close" => {
+                            if state.downloading_offline {
+                                if let Some(flag) = state.download_cancel_flag.take() {
+                                    flag.store(true, Ordering::SeqCst);
+                                }
+                            }
                             popup_win.set_visible(false);
                             trim_idle_memory();
                         }
@@ -597,12 +873,58 @@ fn main() {
     });
 }
 
-fn spawn_capture_worker(
+fn warm_up_offline_async(translator: &Arc<Translator>) {
+    let tr = translator.clone();
+    std::thread::Builder::new()
+        .name("qtvn-offline-warm".into())
+        .spawn(move || {
+            tr.offline.warm_up();
+        })
+        .ok();
+}
+
+/// Checks LRU cache first for a 0ms zero-flicker popup; otherwise shows loading immediately
+/// and runs translation right on the current background worker thread (eliminating a 2nd thread spawn).
+fn dispatch_captured_text(
+    req_id: u64,
+    anchor: (i32, i32),
+    cleaned: String,
+    prefer_offline: bool,
+    translator: &Translator,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    if let Some(hit) = translator.get_cached(&cleaned, None, prefer_offline) {
+        if let Ok(json) = serde_json::to_string(&hit) {
+            let _ = proxy.send_event(UserEvent::TranslationCompleted {
+                req_id,
+                anchor: Some(anchor),
+                payload_json: json,
+            });
+            return;
+        }
+    }
+
+    let _ = proxy.send_event(UserEvent::ShowLoadingPopup { anchor });
+    let payload = match translator.translate(&cleaned, None, prefer_offline) {
+        Ok(r) => serde_json::to_string(&r).unwrap_or_default(),
+        Err(e) => e,
+    };
+    let _ = proxy.send_event(UserEvent::TranslationCompleted {
+        req_id,
+        anchor: None,
+        payload_json: payload,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_capture_and_translate_worker(
     anchor: (i32, i32),
     from_double_copy: bool,
     clean_pdf: bool,
+    prefer_offline: bool,
     req_counter: &Arc<AtomicU64>,
     busy_capturing: &Arc<AtomicBool>,
+    translator: &Arc<Translator>,
     proxy: &EventLoopProxy<UserEvent>,
 ) {
     if busy_capturing.swap(true, Ordering::SeqCst) {
@@ -612,6 +934,7 @@ fn spawn_capture_worker(
     let rid = req_counter.fetch_add(1, Ordering::SeqCst) + 1;
     let prx = proxy.clone();
     let busy = busy_capturing.clone();
+    let tr = translator.clone();
 
     std::thread::spawn(move || {
         let raw_opt = if from_double_copy {
@@ -624,11 +947,7 @@ fn spawn_capture_worker(
         if let Some(raw_text) = raw_opt {
             let cleaned = cleaner::clean_text(&raw_text, clean_pdf);
             if !cleaned.is_empty() {
-                let _ = prx.send_event(UserEvent::TextCaptured {
-                    req_id: rid,
-                    anchor,
-                    cleaned_text: cleaned,
-                });
+                dispatch_captured_text(rid, anchor, cleaned, prefer_offline, &tr, &prx);
             }
         }
     });
@@ -638,18 +957,20 @@ fn spawn_translation_worker(
     req_id: u64,
     text: String,
     force_target: Option<String>,
+    prefer_offline: bool,
     translator: &Arc<Translator>,
     proxy: &EventLoopProxy<UserEvent>,
 ) {
     let tr = translator.clone();
     let prx = proxy.clone();
     std::thread::spawn(move || {
-        let payload = match tr.translate(&text, force_target.as_deref()) {
+        let payload = match tr.translate(&text, force_target.as_deref(), prefer_offline) {
             Ok(r) => serde_json::to_string(&r).unwrap_or_default(),
             Err(e) => e,
         };
         let _ = prx.send_event(UserEvent::TranslationCompleted {
             req_id,
+            anchor: None,
             payload_json: payload,
         });
     });

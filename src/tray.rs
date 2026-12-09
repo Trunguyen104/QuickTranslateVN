@@ -10,14 +10,18 @@ use tray_icon::{TrayIcon, TrayIconBuilder};
 
 use crate::hooks::UserEvent;
 use crate::icon::build_tray_icon;
+use crate::offline::is_offline_pack_installed;
 use crate::settings::AppSettings;
 use crate::shortcut::{format_shortcut_label, parse_shortcut};
 
 pub enum TrayAction {
     TriggerOcrNow,
+    OpenVocabNote,
+    ChangeVocabPath,
     OpenOcrShortcutRecorder,
     OpenSelectionShortcutRecorder,
     ResetShortcuts,
+    ToggleOffline(bool),
     ToggleBadge(bool),
     ToggleDoubleCopy(bool),
     ToggleStartup(bool),
@@ -35,14 +39,18 @@ pub struct TrayController {
     item_ocr_now: MenuItem,
     item_change_ocr_sc: MenuItem,
     item_change_sel_sc: MenuItem,
+    pub item_offline: CheckMenuItem,
     pub item_badge: CheckMenuItem,
     pub item_dbl_copy: CheckMenuItem,
     pub item_startup: CheckMenuItem,
 
     id_ocr_now: MenuId,
+    id_open_vocab: MenuId,
+    id_change_vocab: MenuId,
     id_change_ocr_sc: MenuId,
     id_change_sel_sc: MenuId,
     id_reset_sc: MenuId,
+    id_offline: MenuId,
     id_badge: MenuId,
     id_dbl_copy: MenuId,
     id_startup: MenuId,
@@ -94,6 +102,11 @@ impl TrayController {
             true,
             None,
         );
+        let vocab_submenu = Submenu::new("Sổ tay từ vựng (.md)", true);
+        let item_open_vocab = MenuItem::new("Mở file sổ tay từ vựng (.md)", true, None);
+        let item_change_vocab = MenuItem::new("Đổi đường dẫn lưu file (.md)...", true, None);
+        let _ = vocab_submenu.append(&item_open_vocab);
+        let _ = vocab_submenu.append(&item_change_vocab);
 
         let shortcut_submenu = Submenu::new("Đổi phím tắt nhanh", true);
         let item_change_ocr_sc = MenuItem::new(
@@ -112,6 +125,19 @@ impl TrayController {
         let _ = shortcut_submenu.append(&item_change_sel_sc);
         let _ = shortcut_submenu.append(&PredefinedMenuItem::separator());
         let _ = shortcut_submenu.append(&item_reset_sc);
+
+        let pack_installed = is_offline_pack_installed();
+        let offline_label = if pack_installed {
+            "Chế độ dịch Offline (EN ↔ VI)"
+        } else {
+            "Chế độ dịch Offline (Tải thêm từ GitHub)..."
+        };
+        let item_offline = CheckMenuItem::new(
+            offline_label,
+            true,
+            settings.offline_mode && pack_installed,
+            None,
+        );
 
         let item_badge = CheckMenuItem::new(
             "Hiện nút [文A] khi bôi đen chuột",
@@ -134,7 +160,10 @@ impl TrayController {
         let item_quit = MenuItem::new("Thoát", true, None);
 
         let _ = tray_menu.append(&item_ocr_now);
+        let _ = tray_menu.append(&vocab_submenu);
         let _ = tray_menu.append(&shortcut_submenu);
+        let _ = tray_menu.append(&PredefinedMenuItem::separator());
+        let _ = tray_menu.append(&item_offline);
         let _ = tray_menu.append(&PredefinedMenuItem::separator());
         let _ = tray_menu.append(&item_badge);
         let _ = tray_menu.append(&item_dbl_copy);
@@ -142,20 +171,28 @@ impl TrayController {
         let _ = tray_menu.append(&PredefinedMenuItem::separator());
         let _ = tray_menu.append(&item_quit);
 
+        let mode_suffix = if settings.offline_mode && pack_installed {
+            " [Offline]"
+        } else {
+            ""
+        };
         let tray_icon = TrayIconBuilder::new()
             .with_menu(Box::new(tray_menu))
             .with_tooltip(format!(
-                "QuickTranslateVN — OCR: {} | Dịch chọn: {}",
-                ocr_lbl, sel_lbl
+                "QuickTranslateVN{} — OCR: {} | Dịch chọn: {}",
+                mode_suffix, ocr_lbl, sel_lbl
             ))
             .with_icon(build_tray_icon())
             .build()
             .ok();
 
         let id_ocr_now = item_ocr_now.id().clone();
+        let id_open_vocab = item_open_vocab.id().clone();
+        let id_change_vocab = item_change_vocab.id().clone();
         let id_change_ocr_sc = item_change_ocr_sc.id().clone();
         let id_change_sel_sc = item_change_sel_sc.id().clone();
         let id_reset_sc = item_reset_sc.id().clone();
+        let id_offline = item_offline.id().clone();
         let id_badge = item_badge.id().clone();
         let id_dbl_copy = item_dbl_copy.id().clone();
         let id_startup = item_startup.id().clone();
@@ -171,13 +208,17 @@ impl TrayController {
             item_ocr_now,
             item_change_ocr_sc,
             item_change_sel_sc,
+            item_offline,
             item_badge,
             item_dbl_copy,
             item_startup,
             id_ocr_now,
+            id_open_vocab,
+            id_change_vocab,
             id_change_ocr_sc,
             id_change_sel_sc,
             id_reset_sc,
+            id_offline,
             id_badge,
             id_dbl_copy,
             id_startup,
@@ -188,12 +229,18 @@ impl TrayController {
     pub fn map_menu_click(&self, id: &MenuId) -> Option<TrayAction> {
         if id == &self.id_ocr_now {
             Some(TrayAction::TriggerOcrNow)
+        } else if id == &self.id_open_vocab {
+            Some(TrayAction::OpenVocabNote)
+        } else if id == &self.id_change_vocab {
+            Some(TrayAction::ChangeVocabPath)
         } else if id == &self.id_change_ocr_sc {
             Some(TrayAction::OpenOcrShortcutRecorder)
         } else if id == &self.id_change_sel_sc {
             Some(TrayAction::OpenSelectionShortcutRecorder)
         } else if id == &self.id_reset_sc {
             Some(TrayAction::ResetShortcuts)
+        } else if id == &self.id_offline {
+            Some(TrayAction::ToggleOffline(self.item_offline.is_checked()))
         } else if id == &self.id_badge {
             Some(TrayAction::ToggleBadge(self.item_badge.is_checked()))
         } else if id == &self.id_dbl_copy {
@@ -256,10 +303,24 @@ impl TrayController {
         ));
 
         if let Some(tray) = &self._tray_icon {
+            let mode_suffix = if settings.offline_mode {
+                " [Offline]"
+            } else {
+                ""
+            };
             let _ = tray.set_tooltip(Some(format!(
-                "QuickTranslateVN — OCR: {} | Dịch chọn: {}",
-                ocr_lbl, sel_lbl
+                "QuickTranslateVN{} — OCR: {} | Dịch chọn: {}",
+                mode_suffix, ocr_lbl, sel_lbl
             )));
         }
+    }
+
+    pub fn refresh_offline_label(&self, installed: bool) {
+        let lbl = if installed {
+            "Chế độ dịch Offline (EN ↔ VI)"
+        } else {
+            "Chế độ dịch Offline (Tải thêm từ GitHub)..."
+        };
+        self.item_offline.set_text(lbl);
     }
 }

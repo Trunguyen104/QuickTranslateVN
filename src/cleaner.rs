@@ -1,4 +1,4 @@
-//! Text normalization, smart PDF broken-line repair, and Vietnamese language detection.
+//! Text normalization, smart PDF broken-line repair, and fast O(1) Vietnamese detection.
 
 const SENTENCE_ENDINGS: &[char] = &['.', '!', '?', ':', ';', '”', '"', ')', ']'];
 
@@ -9,12 +9,23 @@ pub fn clean_text(raw: &str, clean_pdf_breaks: bool) -> String {
         return String::new();
     }
 
-    let normalized = trimmed
-        .replace('ﬁ', "fi")
-        .replace('ﬂ', "fl")
-        .replace('ﬀ', "ff")
-        .replace('ﬃ', "ffi")
-        .replace('ﬄ', "ffl");
+    // Fast path: avoid 5 heap allocations when no PDF Unicode ligatures (U+FB00..U+FB04) exist
+    let normalized = if trimmed.chars().any(|c| matches!(c, '\u{FB00}'..='\u{FB04}')) {
+        let mut s = String::with_capacity(trimmed.len() + 8);
+        for c in trimmed.chars() {
+            match c {
+                'ﬀ' => s.push_str("ff"),
+                'ﬁ' => s.push_str("fi"),
+                'ﬂ' => s.push_str("fl"),
+                'ﬃ' => s.push_str("ffi"),
+                'ﬄ' => s.push_str("ffl"),
+                _ => s.push(c),
+            }
+        }
+        s
+    } else {
+        trimmed.to_string()
+    };
 
     if !clean_pdf_breaks || !normalized.contains('\n') {
         return normalized;
@@ -43,9 +54,8 @@ pub fn clean_text(raw: &str, clean_pdf_breaks: bool) -> String {
                 .chars()
                 .rev()
                 .nth(1)
-                .map(|c| c.is_alphabetic())
-                .unwrap_or(false);
-            if prev_alpha && first_next.map(|c| c.is_lowercase()).unwrap_or(false) {
+                .is_some_and(|c| c.is_alphabetic());
+            if prev_alpha && first_next.is_some_and(|c| c.is_lowercase()) {
                 out.push_str(&line[..line.len() - 1]);
                 continue;
             }
@@ -63,23 +73,14 @@ pub fn clean_text(raw: &str, clean_pdf_breaks: bool) -> String {
                 || next.starts_with("• ")
                 || next.starts_with("* ")
                 || (next.len() > 2
-                    && next
-                        .chars()
-                        .next()
-                        .map(|c| c.is_ascii_digit())
-                        .unwrap_or(false)
-                    && (next.as_bytes()[1] == b'.' || next.as_bytes()[1] == b')'));
+                    && next.as_bytes()[0].is_ascii_digit()
+                    && matches!(next.as_bytes()[1], b'.' | b')'));
 
             let ends_sentence = line
                 .chars()
                 .last()
-                .map(|c| SENTENCE_ENDINGS.contains(&c))
-                .unwrap_or(false);
-            let next_starts_upper = next
-                .chars()
-                .next()
-                .map(|c| c.is_uppercase())
-                .unwrap_or(false);
+                .is_some_and(|c| SENTENCE_ENDINGS.contains(&c));
+            let next_starts_upper = next.chars().next().is_some_and(|c| c.is_uppercase());
 
             if is_bullet || (ends_sentence && next_starts_upper && line.chars().count() < 45) {
                 out.push('\n');
@@ -109,21 +110,53 @@ fn collapse_spaces(s: &str) -> String {
     res
 }
 
-/// Detects characteristic Vietnamese diacritics so we can auto-flip VI <-> EN.
+#[inline]
+const fn is_vietnamese_diacritic(c: char) -> bool {
+    matches!(
+        c,
+        'ă' | 'â' | 'đ' | 'ê' | 'ô' | 'ơ' | 'ư'
+            | 'Ă' | 'Â' | 'Đ' | 'Ê' | 'Ô' | 'Ơ' | 'Ư'
+            | 'á' | 'à' | 'ả' | 'ã' | 'ạ'
+            | 'ấ' | 'ầ' | 'ẩ' | 'ẫ' | 'ậ'
+            | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ'
+            | 'é' | 'è' | 'ẻ' | 'ẽ' | 'ẹ'
+            | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ'
+            | 'í' | 'ì' | 'ỉ' | 'ĩ' | 'ị'
+            | 'ó' | 'ò' | 'ỏ' | 'õ' | 'ọ'
+            | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ'
+            | 'ớ' | 'ờ' | 'ở' | 'ỡ' | 'ợ'
+            | 'ú' | 'ù' | 'ủ' | 'ũ' | 'ụ'
+            | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự'
+            | 'ý' | 'ỳ' | 'ỷ' | 'ỹ' | 'ỵ'
+            | 'Á' | 'À' | 'Ả' | 'Ã' | 'Ạ'
+            | 'Ấ' | 'Ầ' | 'Ẩ' | 'Ẫ' | 'Ậ'
+            | 'Ắ' | 'Ằ' | 'Ẳ' | 'Ẵ' | 'Ặ'
+            | 'É' | 'È' | 'Ẻ' | 'Ẽ' | 'Ẹ'
+            | 'Ế' | 'Ề' | 'Ể' | 'Ễ' | 'Ệ'
+            | 'Í' | 'Ì' | 'Ỉ' | 'Ĩ' | 'Ị'
+            | 'Ó' | 'Ò' | 'Ỏ' | 'Õ' | 'Ọ'
+            | 'Ố' | 'Ồ' | 'Ổ' | 'Ỗ' | 'Ộ'
+            | 'Ớ' | 'Ờ' | 'Ở' | 'Ỡ' | 'Ợ'
+            | 'Ú' | 'Ù' | 'Ủ' | 'Ũ' | 'Ụ'
+            | 'Ứ' | 'Ừ' | 'Ử' | 'Ữ' | 'Ự'
+            | 'Ý' | 'Ỳ' | 'Ỷ' | 'Ỹ' | 'Ỵ'
+    )
+}
+
+/// Detects characteristic Vietnamese diacritics in O(n) single pass so we can auto-flip VI <-> EN.
 pub fn looks_like_vietnamese(text: &str) -> bool {
-    const VN_CHARS: &str =
-        "ăâđêôơưĂÂĐÊÔƠƯáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ";
-    let mut count = 0usize;
-    let total_chars = text.chars().count();
+    let mut vn_count = 0usize;
+    let mut char_len = 0usize;
     for c in text.chars() {
-        if VN_CHARS.contains(c) {
-            count += 1;
-            if count >= 2 || (total_chars <= 12 && count >= 1) {
+        char_len += 1;
+        if is_vietnamese_diacritic(c) {
+            vn_count += 1;
+            if vn_count >= 2 {
                 return true;
             }
         }
     }
-    false
+    vn_count >= 1 && char_len <= 14
 }
 
 #[cfg(test)]
@@ -152,6 +185,7 @@ mod tests {
     fn detects_vietnamese_accurately() {
         assert!(looks_like_vietnamese("Xin chào bạn"));
         assert!(looks_like_vietnamese("đồng bộ"));
+        assert!(looks_like_vietnamese("Đang xử lý"));
         assert!(!looks_like_vietnamese("Instant translation tool"));
     }
 }

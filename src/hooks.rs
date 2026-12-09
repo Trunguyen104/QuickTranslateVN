@@ -18,10 +18,8 @@ pub enum UserEvent {
     BadgeClicked,
     ExternalClick,
     EscapePressed,
-    TextCaptured {
-        req_id: u64,
+    ShowLoadingPopup {
         anchor: (i32, i32),
-        cleaned_text: String,
     },
     OcrFailed {
         anchor: (i32, i32),
@@ -29,10 +27,22 @@ pub enum UserEvent {
     },
     TranslationCompleted {
         req_id: u64,
+        anchor: Option<(i32, i32)>,
         payload_json: String,
     },
     TtsAudioReady {
         data_uri: String,
+    },
+    OfflineDownloadProgress {
+        percent: u8,
+        downloaded_mb: f64,
+        total_mb: f64,
+        status_text: String,
+    },
+    OfflineDownloadFinished {
+        ok: bool,
+        cancelled: bool,
+        message: String,
     },
     IpcMessage(String),
 }
@@ -109,13 +119,14 @@ mod win_hooks {
         GetAsyncKeyState, VK_C, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, CallWindowProcW, DispatchMessageW, GetCursorInfo, GetCursorPos,
-        GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, LoadCursorW, SetWindowLongPtrW,
-        SetWindowsHookExW, TranslateMessage, WindowFromPoint, CURSORINFO, CURSOR_SHOWING,
-        GWLP_WNDPROC, GWL_EXSTYLE, IDC_IBEAM, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED,
-        MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-        WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        CallNextHookEx, CallWindowProcW, DispatchMessageW, GetAncestor, GetCursorInfo,
+        GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, LoadCursorW,
+        SetWindowLongPtrW, SetWindowsHookExW, TranslateMessage, WindowFromPoint, CURSORINFO,
+        CURSOR_SHOWING, GA_ROOT, GA_ROOTOWNER, GWLP_WNDPROC, GWL_EXSTYLE, IDC_IBEAM,
+        KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT,
+        WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+        WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST,
     };
 
     struct HookState {
@@ -227,7 +238,23 @@ mod win_hooks {
             }
             let mut pid: u32 = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
-            pid == my_pid
+            if pid == my_pid {
+                return true;
+            }
+            // WebView2 renders inside child HWNDs owned by `msedgewebview2.exe`;
+            // walk up to the top-level host window so clicks on `[文A]` or Popup
+            // are never mistaken for `ExternalClick`!
+            for flag in [GA_ROOT, GA_ROOTOWNER] {
+                let root = GetAncestor(hwnd, flag);
+                if !root.is_null() {
+                    let mut root_pid: u32 = 0;
+                    GetWindowThreadProcessId(root, &mut root_pid);
+                    if root_pid == my_pid {
+                        return true;
+                    }
+                }
+            }
+            false
         }
     }
 
@@ -270,14 +297,15 @@ mod win_hooks {
                                     let dist = (dx * dx + dy * dy).sqrt();
                                     let drag_ms = now.duration_since(st.down_time).as_millis();
 
-                                    let is_drag = dist >= 14.0 && (40..=15_000).contains(&drag_ms);
+                                    // Support short 2-letter words (>= 7px drag) as well as double/triple clicks
+                                    let is_drag = dist >= 7.0 && (20..=15_000).contains(&drag_ms);
 
                                     let ddx = (pt.x - st.last_up_pt.x) as f64;
                                     let ddy = (pt.y - st.last_up_pt.y) as f64;
                                     let dbl_ms = now.duration_since(st.last_up_time).as_millis();
-                                    let is_dbl_click = dist < 8.0
-                                        && (ddx * ddx + ddy * ddy).sqrt() < 8.0
-                                        && (40..=400).contains(&dbl_ms);
+                                    let is_dbl_click = dist < 12.0
+                                        && (ddx * ddx + ddy * ddy).sqrt() < 12.0
+                                        && (25..=500).contains(&dbl_ms);
 
                                     st.last_up_pt = pt;
                                     st.last_up_time = now;

@@ -62,9 +62,9 @@
       </p>
 
       <div class="hero-cta">
-        <a id="downloadBtn" href="#install" class="btn-primary">
+        <a id="downloadBtn" href="https://github.com/Trunguyen104/QuickTranslateVN/releases/latest/download/QuickTranslateVN_3.2.0_x64-setup.exe" class="btn-primary">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          <span data-i18n="cta_download">Tải bản cài đặt (Win / Mac / Linux)</span>
+          <span id="downloadBtnLabel" data-i18n="cta_download">Tải trình cài đặt Windows (.exe)</span>
         </a>
         <a id="heroGithubBtn" href="#install" class="btn-secondary">
           <span data-i18n="cta_source">Xem Mã Nguồn Rust &amp; Cách Build</span>
@@ -218,9 +218,9 @@
 
         <article class="feature-card">
           <div class="card-icon">⇄</div>
-          <h3 data-i18n="f4_title">Từ điển, Phiên âm &amp; Đảo chiều</h3>
+          <h3 data-i18n="f4_title">Từ điển, Đảo chiều &amp; Chế độ Offline</h3>
           <p data-i18n="f4_desc">
-            Tự động phát hiện tiếng Anh ↔ tiếng Việt. Khi bôi đen từ lẻ, tự động hiển thị phiên âm quốc tế <code>/phonetic/</code>, nghĩa theo từ loại và nút nghe phát âm.
+            Tự động nhận diện Anh ↔ Việt kèm phiên âm &amp; từ loại khi online, đồng thời hỗ trợ bật <strong>Chế độ dịch Offline</strong> (tải thêm mô hình từ GitHub chỉ khi bạn chọn, tự xả RAM sau 3 phút nghỉ).
           </p>
         </article>
 
@@ -328,16 +328,16 @@
         <div class="install-card">
           <div>
             <div class="step-num">Cách 1</div>
-            <h3 data-i18n="inst_c1_title">Tải bản đóng gói sẵn (.zip / .tar.gz)</h3>
+            <h3 data-i18n="inst_c1_title">Tải trình cài đặt trực tiếp (.exe / .dmg / .deb)</h3>
             <p data-i18n="inst_c1_desc">
-              Tải gói <code>QuickTranslateVN-windows-x64.zip</code> (hoặc bản macOS / Linux kèm <code>SHA256SUMS.txt</code>) từ GitHub Releases, giải nén và chạy ngay.
+              Tải thẳng file cài đặt <code>QuickTranslateVN_3.2.0_x64-setup.exe</code> (Windows), <code>.dmg</code> (macOS) hoặc <code>.deb</code> (Linux) và chạy ngay — có popup Setup chọn nơi lưu sổ tay từ vựng <code>.md</code>.
             </p>
             <p style="font-size:0.81rem; color:#64748b; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; margin:0;" data-i18n="inst_smartscreen_note">
               💡 <strong>Lưu ý mở lần đầu trên Windows:</strong> Do phần mềm mã nguồn mở miễn phí chưa gắn chứng chỉ thương mại trả phí, nếu hiện bảng SmartScreen hãy chọn <strong>More info</strong> → <strong>Run anyway</strong>.
             </p>
           </div>
-          <a id="releaseCardBtn" href="https://github.com" target="_blank" rel="noopener" class="btn-primary btn-full">
-            <span data-i18n="inst_c1_btn">Mở trang GitHub Releases</span>
+          <a id="releaseCardBtn" href="https://github.com/Trunguyen104/QuickTranslateVN/releases/latest/download/QuickTranslateVN_3.2.0_x64-setup.exe" class="btn-primary btn-full">
+            <span id="releaseCardBtnLabel" data-i18n="inst_c1_btn">Tải ngay QuickTranslateVN_3.2.0_x64-setup.exe</span>
           </a>
         </div>
 

@@ -6,7 +6,7 @@
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   html, body {
     margin: 0;
-    padding: 0;
+    padding: 3px;
     width: 100%;
     height: 100%;
     background: transparent;
@@ -14,11 +14,12 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    cursor: pointer;
     font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   }
   .badge {
-    width: 30px;
-    height: 30px;
+    width: 100%;
+    height: 100%;
     border-radius: 8px;
     background: #ffffff;
     border: 1px solid #cbd5e1;
@@ -28,21 +29,29 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    cursor: pointer;
     box-shadow: 0 2px 7px rgba(15, 23, 42, 0.16);
-    transition: background 0.12s, border-color 0.12s, transform 0.1s;
+    transition: background 0.1s, border-color 0.1s, transform 0.08s;
   }
-  .badge:hover {
+  body:hover .badge {
     background: #eff6ff;
     border-color: #60a5fa;
-    transform: scale(1.05);
+  }
+  body:active .badge {
+    background: #dbeafe;
+    transform: scale(0.95);
   }
 </style>
 </head>
 <body>
-  <div class="badge" id="btn" title="Dịch nhanh (Alt+Q)">文A</div>
+  <div class="badge" title="Dịch nhanh (Alt+Q)">文A</div>
   <script>
-    document.getElementById("btn").addEventListener("mousedown", (e) => {
+    // Absorb mousedown cleanly without stealing focus, then fire on pointerup/mouseup
+    // so VK_LBUTTON is guaranteed released before Rust injects Ctrl+C!
+    window.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+    });
+    window.addEventListener("mouseup", (e) => {
+      if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
       if (window.ipc) {

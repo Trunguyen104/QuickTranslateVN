@@ -12,6 +12,9 @@ on:
 permissions:
   contents: write
 
+env:
+  APP_VERSION: "3.2.0"
+
 jobs:
   build:
     strategy:
@@ -19,11 +22,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact_name: QuickTranslateVN-windows-x64.zip
+            platform_id: windows
           - os: macos-latest
-            artifact_name: QuickTranslateVN-macos-arm64.tar.gz
+            platform_id: macos
           - os: ubuntu-22.04
-            artifact_name: QuickTranslateVN-linux-x64.tar.gz
+            platform_id: linux
 
     runs-on: ${{ matrix.os }}
 
@@ -44,7 +47,8 @@ jobs:
             libxdo-dev \
             libx11-dev \
             libxi-dev \
-            libxtst-dev
+            libxtst-dev \
+            dpkg-dev
 
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -55,27 +59,96 @@ jobs:
       - name: Build Native Release Binary
         run: cargo build --release
 
-      - name: Package Windows ZIP Archive
+      - name: Package Windows NSIS Installer (x64-setup.exe) & Portable ZIP
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          & $makensis /DAPP_VERSION=${{ env.APP_VERSION }} installer/windows/installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item "installer/windows/QuickTranslateVN_${{ env.APP_VERSION }}_x64-setup.exe" "QuickTranslateVN_${{ env.APP_VERSION }}_x64-setup.exe" -Force
+
           New-Item -ItemType Directory -Force -Path package_win | Out-Null
           Copy-Item "target/release/QuickTranslateVN.exe" "package_win/QuickTranslateVN.exe"
           Copy-Item "README.md" "package_win/README.md"
           Copy-Item "LICENSE" "package_win/LICENSE"
-          Compress-Archive -Path "package_win/*" -DestinationPath "${{ matrix.artifact_name }}" -Force
+          Compress-Archive -Path "package_win/*" -DestinationPath "QuickTranslateVN-windows-x64.zip" -Force
 
-      - name: Package Unix Tarball (macOS / Linux)
-        if: runner.os != 'Windows'
+      - name: Package macOS DMG Installer & Tarball
+        if: runner.os == 'macOS'
         run: |
           chmod +x target/release/QuickTranslateVN
-          tar -czf ${{ matrix.artifact_name }} -C target/release QuickTranslateVN
+          tar -czf QuickTranslateVN-macos-arm64.tar.gz -C target/release QuickTranslateVN
 
-      - name: Upload Build Artifact
+          APP_DIR="QuickTranslateVN.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp target/release/QuickTranslateVN "$APP_DIR/Contents/MacOS/QuickTranslateVN"
+          cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>QuickTranslateVN</string>
+            <key>CFBundleDisplayName</key><string>QuickTranslateVN</string>
+            <key>CFBundleIdentifier</key><string>io.github.trunguyen104.quicktranslatevn</string>
+            <key>CFBundleVersion</key><string>3.2.0</string>
+            <key>CFBundleShortVersionString</key><string>3.2.0</string>
+            <key>CFBundleExecutable</key><string>QuickTranslateVN</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSUIElement</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          mkdir -p dmg_stage
+          cp -R "$APP_DIR" dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "QuickTranslateVN ${{ env.APP_VERSION }}" -srcfolder dmg_stage -ov -format UDZO "QuickTranslateVN_${{ env.APP_VERSION }}_arm64.dmg"
+
+      - name: Package Linux .deb Installer & Tarball
+        if: runner.os == 'Linux'
+        run: |
+          chmod +x target/release/QuickTranslateVN
+          tar -czf QuickTranslateVN-linux-x64.tar.gz -C target/release QuickTranslateVN
+
+          DEB_DIR="deb_pkg"
+          mkdir -p "$DEB_DIR/DEBIAN" "$DEB_DIR/usr/bin" "$DEB_DIR/usr/share/applications"
+          cp target/release/QuickTranslateVN "$DEB_DIR/usr/bin/quick-translate-vn"
+          chmod 755 "$DEB_DIR/usr/bin/quick-translate-vn"
+
+          cat > "$DEB_DIR/DEBIAN/control" << EOF
+          Package: quick-translate-vn
+          Version: ${{ env.APP_VERSION }}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Trunguyen104 <https://github.com/Trunguyen104/QuickTranslateVN>
+          Description: Ultra-lightweight system-wide instant text & screen OCR translator
+          EOF
+
+          cat > "$DEB_DIR/usr/share/applications/quick-translate-vn.desktop" << 'EOF'
+          [Desktop Entry]
+          Name=QuickTranslateVN
+          Comment=System-wide instant translator & Markdown vocab notebook
+          Exec=/usr/bin/quick-translate-vn
+          Terminal=false
+          Type=Application
+          Categories=Utility;
+          EOF
+
+          dpkg-deb --build "$DEB_DIR" "QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb"
+
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
-          path: ${{ matrix.artifact_name }}
+          name: release-${{ matrix.platform_id }}
+          path: |
+            QuickTranslateVN_*_x64-setup.exe
+            QuickTranslateVN_*_arm64.dmg
+            QuickTranslateVN_*_amd64.deb
+            QuickTranslateVN-windows-x64.zip
+            QuickTranslateVN-macos-arm64.tar.gz
+            QuickTranslateVN-linux-x64.tar.gz
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -91,23 +164,24 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release_assets
         run: |
-          sha256sum QuickTranslateVN-* > SHA256SUMS.txt
+          sha256sum QuickTranslateVN* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release_assets/QuickTranslateVN-*
+            release_assets/QuickTranslateVN*
             release_assets/SHA256SUMS.txt
           generate_release_notes: true
           body: |
-            ### 📥 Tải về & Hướng dẫn mở nhanh
-            - **Windows 10/11:** Tải `QuickTranslateVN-windows-x64.zip`, giải nén và mở `QuickTranslateVN.exe`.
-              > *Lưu ý SmartScreen:* Vì đây là dự án mã nguồn mở miễn phí chưa gắn chứng chỉ thương mại trả phí, lần đầu mở nếu Windows hiện bảng xanh *"Windows protected your PC"*, hãy bấm **More info (Thông tin thêm)** → **Run anyway (Vẫn chạy)**. Bạn có thể đối chiếu mã băm an toàn trong `SHA256SUMS.txt`.
-            - **macOS (Apple Silicon):** Tải `QuickTranslateVN-macos-arm64.tar.gz`, giải nén và chạy.
-            - **Linux (x64):** Tải `QuickTranslateVN-linux-x64.tar.gz`, giải nén và chạy.
+            ### 📥 Tải về & Cài đặt nhanh (1 Click)
+            - **Windows 10/11:** Tải trực tiếp **`QuickTranslateVN_${{ env.APP_VERSION }}_x64-setup.exe`** và mở chạy ngay (có trình Setup Wizard chọn thư mục cài đặt, nơi lưu sổ tay từ vựng `.md` và lối tắt Desktop).
+              > *Lưu ý SmartScreen:* Vì đây là dự án mã nguồn mở miễn phí chưa gắn chứng chỉ thương mại trả phí, lần đầu mở nếu Windows hiện bảng xanh *"Windows protected your PC"*, hãy bấm **More info (Thông tin thêm)** → **Run anyway (Vẫn chạy)**.
+            - **macOS (Apple Silicon):** Tải **`QuickTranslateVN_${{ env.APP_VERSION }}_arm64.dmg`**, kéo vào thư mục Applications.
+            - **Linux (Ubuntu / Debian x64):** Tải **`QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb`** (`sudo apt install ./QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb`) hoặc `.tar.gz`.
 
-            ### ⌨️ Phím tắt mặc định (Có thể đổi tùy ý dưới System Tray)
-            - **`Alt + S`** (`Option + S`): Khoanh vùng chụp màn hình → Đọc chữ từ ảnh bằng OCR có sẵn của hệ điều hành → Dịch ngay.
+            ### ⌨️ Phím tắt mặc định & Sổ tay từ vựng
+            - **`Alt + S`** (`Option + S`): Khoanh vùng chụp màn hình → Đọc chữ bằng OCR có sẵn của hệ điều hành → Dịch ngay.
             - **`Alt + Q`** (`Option + Q`) / **`Ctrl + C + C`** / **Nút nổi `[文A]`**: Dịch nhanh văn bản đang bôi đen.
+            - **Nút dấu (Bookmark) trên Popup:** Lưu ngắn gọn từ vựng ra file `.md` theo đường dẫn bạn đã chọn khi cài đặt.

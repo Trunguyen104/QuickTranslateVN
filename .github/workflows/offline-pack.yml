@@ -1,0 +1,131 @@
+name: Build & Publish Offline Translation Pack (offline-pack-v1)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'offline-engine/**'
+      - '.github/workflows/offline-pack.yml'
+    tags:
+      - 'offline-pack-v1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-offline-pack:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset_name: offline-pack-windows-x64.tar.gz
+          - os: macos-latest
+            asset_name: offline-pack-macos-arm64.tar.gz
+          - os: ubuntu-22.04
+            asset_name: offline-pack-linux-x64.tar.gz
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux TLS build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and offline-engine build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: offline-engine
+
+      - name: Build Native qtvn-offline Worker
+        run: cargo build --release --manifest-path offline-engine/Cargo.toml
+
+      - name: Stage Worker & Download Quantized MarianMT EN-VI / VI-EN Models (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "staging/models/en-vi", "staging/models/vi-en" | Out-Null
+          Copy-Item "offline-engine/target/release/qtvn-offline.exe" "staging/qtvn-offline.exe"
+          Get-ChildItem "offline-engine/target/release/*.dll" -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 } | ForEach-Object {
+            Copy-Item $_.FullName "staging/$($_.Name)"
+          }
+
+          curl.exe -fSL "https://huggingface.co/Xenova/opus-mt-en-vi/resolve/main/config.json" -o "staging/models/en-vi/config.json"
+          curl.exe -fSL "https://huggingface.co/Xenova/opus-mt-en-vi/resolve/main/tokenizer.json" -o "staging/models/en-vi/tokenizer.json"
+          curl.exe -fSL "https://huggingface.co/Xenova/opus-mt-en-vi/resolve/main/onnx/encoder_model_quantized.onnx" -o "staging/models/en-vi/encoder_model_quantized.onnx"
+          curl.exe -fSL "https://huggingface.co/Xenova/opus-mt-en-vi/resolve/main/onnx/decoder_model_quantized.onnx" -o "staging/models/en-vi/decoder_model_quantized.onnx"
+
+          curl.exe -fSL "https://huggingface.co/Xenova/opus-mt-vi-en/resolve/main/config.json" -o "staging/models/vi-en/config.json"
+          curl.exe -fSL "https://huggingface.co/Xenova/opus-mt-vi-en/resolve/main/tokenizer.json" -o "staging/models/vi-en/tokenizer.json"
+          curl.exe -fSL "https://huggingface.co/Xenova/opus-mt-vi-en/resolve/main/onnx/encoder_model_quantized.onnx" -o "staging/models/vi-en/encoder_model_quantized.onnx"
+          curl.exe -fSL "https://huggingface.co/Xenova/opus-mt-vi-en/resolve/main/onnx/decoder_model_quantized.onnx" -o "staging/models/vi-en/decoder_model_quantized.onnx"
+
+          Push-Location staging
+          $items = Get-ChildItem -Name
+          tar.exe -czf "../${{ matrix.asset_name }}" $items
+          Pop-Location
+
+      - name: Stage Worker & Download Quantized MarianMT EN-VI / VI-EN Models (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p staging/models/en-vi staging/models/vi-en
+          cp offline-engine/target/release/qtvn-offline staging/qtvn-offline
+          chmod +x staging/qtvn-offline
+          find offline-engine/target/release -maxdepth 1 \( -name "*.dylib" -o -name "*.so*" \) -size +0c -exec cp {} staging/ \;
+
+          curl -fsSL "https://huggingface.co/Xenova/opus-mt-en-vi/resolve/main/config.json" -o staging/models/en-vi/config.json
+          curl -fsSL "https://huggingface.co/Xenova/opus-mt-en-vi/resolve/main/tokenizer.json" -o staging/models/en-vi/tokenizer.json
+          curl -fsSL "https://huggingface.co/Xenova/opus-mt-en-vi/resolve/main/onnx/encoder_model_quantized.onnx" -o staging/models/en-vi/encoder_model_quantized.onnx
+          curl -fsSL "https://huggingface.co/Xenova/opus-mt-en-vi/resolve/main/onnx/decoder_model_quantized.onnx" -o staging/models/en-vi/decoder_model_quantized.onnx
+
+          curl -fsSL "https://huggingface.co/Xenova/opus-mt-vi-en/resolve/main/config.json" -o staging/models/vi-en/config.json
+          curl -fsSL "https://huggingface.co/Xenova/opus-mt-vi-en/resolve/main/tokenizer.json" -o staging/models/vi-en/tokenizer.json
+          curl -fsSL "https://huggingface.co/Xenova/opus-mt-vi-en/resolve/main/onnx/encoder_model_quantized.onnx" -o staging/models/vi-en/encoder_model_quantized.onnx
+          curl -fsSL "https://huggingface.co/Xenova/opus-mt-vi-en/resolve/main/onnx/decoder_model_quantized.onnx" -o staging/models/vi-en/decoder_model_quantized.onnx
+
+          (cd staging && tar -czf "../${{ matrix.asset_name }}" *)
+
+      - name: Upload Offline Pack Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: ${{ matrix.asset_name }}
+
+  publish-offline-pack:
+    needs: build-offline-pack
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform offline packs
+        uses: actions/download-artifact@v4
+        with:
+          path: offline_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS-offline.txt
+        working-directory: offline_assets
+        run: |
+          sha256sum offline-pack-* > SHA256SUMS-offline.txt
+          cat SHA256SUMS-offline.txt
+
+      - name: Publish / Update GitHub Release offline-pack-v1
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: offline-pack-v1
+          name: "Offline Translation Pack v1 (EN ↔ VI Quantized ONNX)"
+          files: |
+            offline_assets/offline-pack-*
+            offline_assets/SHA256SUMS-offline.txt
+          body: |
+            ### 📦 Gói Dịch Ngoại Tuyến Tự Động (`offline-pack-v1`)
+            Gói tiện ích mở rộng dành cho chế độ **Chế độ dịch Offline (`EN ↔ VI`)** của **QuickTranslateVN**.
+            - Người dùng **không cần tải thủ công** tệp này: chỉ cần chuột phải vào biểu tượng **QuickTranslateVN** dưới System Tray → tích chọn **Chế độ dịch Offline**, ứng dụng sẽ tự động tải về và giải nén ngay trong giao diện.
+            - Bao gồm nhân chạy `qtvn-offline` (Rust + ONNX Runtime) và bộ mô hình NMT `opus-mt-en-vi` & `opus-mt-vi-en` lượng tử hóa INT8 (Giấy phép Apache-2.0).

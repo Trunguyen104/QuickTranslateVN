@@ -133,6 +133,55 @@ pub fn app_cache_dir() -> Option<PathBuf> {
     }
 }
 
+/// Returns platform-standard local storage directory for the optional Offline Translation Pack (`v1`).
+pub fn app_offline_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA").map(|p| {
+            PathBuf::from(p)
+                .join("QuickTranslateVN")
+                .join("OfflinePack")
+                .join("v1")
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join("Library")
+                .join("Application Support")
+                .join("QuickTranslateVN")
+                .join("OfflinePack")
+                .join("v1")
+        })
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
+            })
+            .map(|p| p.join("QuickTranslateVN").join("OfflinePack").join("v1"))
+    }
+}
+
+/// Returns the GitHub Release archive filename matching the current OS/architecture.
+pub fn offline_pack_asset_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "offline-pack-windows-x64.tar.gz"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "offline-pack-macos-arm64.tar.gz"
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        "offline-pack-linux-x64.tar.gz"
+    }
+}
+
 /// Encodes arbitrary UTF-8 string into RFC-3986 percent-encoded query value.
 pub fn percent_encode(input: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";

@@ -21,10 +21,29 @@
   }
 
   const repoInfo = detectRepoInfo();
+  const APP_VER = "3.2.0";
+  const ua = navigator.userAgent.toLowerCase();
+  const directAsset = ua.includes("mac")
+    ? `QuickTranslateVN_${APP_VER}_arm64.dmg`
+    : ua.includes("linux")
+    ? `QuickTranslateVN_${APP_VER}_amd64.deb`
+    : `QuickTranslateVN_${APP_VER}_x64-setup.exe`;
+  const directDownloadUrl = `${repoInfo.repoUrl}/releases/latest/download/${directAsset}`;
+
   document.getElementById("navGithubLink").href = repoInfo.repoUrl;
   document.getElementById("heroGithubBtn").href = repoInfo.repoUrl;
-  document.getElementById("downloadBtn").href = repoInfo.releasesUrl;
-  document.getElementById("releaseCardBtn").href = repoInfo.releasesUrl;
+  document.getElementById("downloadBtn").href = directDownloadUrl;
+  document.getElementById("releaseCardBtn").href = directDownloadUrl;
+  const dlLabel = document.getElementById("downloadBtnLabel");
+  if (dlLabel && directAsset.endsWith(".dmg")) {
+    dlLabel.textContent = "Tải trình cài đặt macOS (.dmg)";
+  } else if (dlLabel && directAsset.endsWith(".deb")) {
+    dlLabel.textContent = "Tải trình cài đặt Linux (.deb)";
+  }
+  const rcLabel = document.getElementById("releaseCardBtnLabel");
+  if (rcLabel) {
+    rcLabel.textContent = `Tải ngay ${directAsset}`;
+  }
   document.getElementById("footerRepoLink").href = repoInfo.repoUrl;
   document.getElementById("footerIssuesLink").href = `${repoInfo.repoUrl}/issues`;
 
@@ -362,7 +381,11 @@
       hero_tag: "100% Native Rust 🦀 • Supports Windows, macOS & Linux",
       hero_title: "Instant translation across every operating system.<br /><span class='gradient-text'>Minimalist. Ultra-light. Zero Focus Steal.</span>",
       hero_desc: "Brings the clean, effortless feel of Google Translate Extension and DeepL Desktop to Windows, macOS, and Linux: Word, Excel, PDFs, VS Code, and browsers. Native Rust binary — zero runtime bloat, tiny RAM.",
-      cta_download: "Download Releases (Win / Mac / Linux)",
+      cta_download: directAsset.endsWith(".dmg")
+        ? "Download macOS Installer (.dmg)"
+        : directAsset.endsWith(".deb")
+        ? "Download Linux Installer (.deb)"
+        : "Download Windows Installer (.exe)",
       cta_source: "View Rust Source & Build Guide",
       stat_size: "Win • macOS • Linux Native",
       stat_ram: "Idle background RAM",
@@ -383,8 +406,8 @@
       f2_desc: "Hit <code>Alt + S</code> to snip any image, video, or scanned PDF using built-in <code>Windows.Media.Ocr</code> / <code>Apple Vision</code> offline, plus customizable <code>Alt + Q</code> and <code>Ctrl + C + C</code> shortcuts.",
       f3_title: "In-Place Text Replacement",
       f3_desc: "Writing in Slack, Gmail, Word, or VS Code? Select your draft sentence, translate it, and click Replace to insert it right at your cursor.",
-      f4_title: "Dictionary, Phonetics & Auto-Flip",
-      f4_desc: "Automatically detects EN ↔ VI direction. Selecting single words displays IPA phonetics, part-of-speech tags, and audio pronunciation.",
+      f4_title: "Dictionary, Auto-Flip & On-Demand Offline Mode",
+      f4_desc: "Detects EN ↔ VI with phonetics & dictionary online, plus an optional <strong>Offline Mode</strong> downloaded from GitHub only when enabled (auto-unloads RAM after 3m idle).",
       f5_title: "Smart PDF Line-Break Repair",
       f5_desc: "Automatically strips broken line-wraps and end-of-line hyphens copied from academic PDFs before translating.",
       f6_title: "Never Steals Window Focus",
@@ -404,10 +427,10 @@
       priv_desc: "<strong>Zero Telemetry • Zero History Logging • No Background Keylogging.</strong> Text is read strictly when you trigger translation and sent directly over HTTPS with no middleman servers.",
       inst_title: "Up and Running in 10 Seconds",
       inst_sub: "Grab the prebuilt native binary for your OS or compile directly with Cargo.",
-      inst_c1_title: "Download Prebuilt Archives (.zip / .tar.gz)",
-      inst_c1_desc: "Download <code>QuickTranslateVN-windows-x64.zip</code> (or macOS / Linux tarball + <code>SHA256SUMS.txt</code>) from GitHub Releases, extract, and launch.",
+      inst_c1_title: "Direct Installer Download (.exe / .dmg / .deb)",
+      inst_c1_desc: "Download <code>QuickTranslateVN_3.2.0_x64-setup.exe</code> (Windows), <code>.dmg</code> (macOS), or <code>.deb</code> (Linux) directly — includes a Setup Wizard to choose your <code>.md</code> vocab note path.",
       inst_smartscreen_note: "💡 <strong>First launch on Windows:</strong> As a free open-source binary without a paid commercial certificate, if SmartScreen appears click <strong>More info</strong> → <strong>Run anyway</strong>.",
-      inst_c1_btn: "Open GitHub Releases",
+      inst_c1_btn: `Download ${directAsset}`,
       inst_c2_title: "Build from Source (Cargo)",
       inst_c2_desc: "Requires Rust toolchain (<code>rustup</code>). Run on any platform:",
       footer_note: "Free & open-source software under the MIT License."

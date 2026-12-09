@@ -1,17 +1,31 @@
+#[cfg(not(target_os = "windows"))]
 use arboard::Clipboard;
 use std::thread;
 use std::time::Duration;
 
 /// Reads text already placed on the clipboard (e.g. after user's own Double Ctrl+C / Cmd+C).
 pub fn read_current_clipboard() -> Option<String> {
-    thread::sleep(Duration::from_millis(45));
-    let mut cb = Clipboard::new().ok()?;
-    let text = cb.get_text().ok()?;
-    let trimmed = text.trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
+    thread::sleep(Duration::from_millis(16));
+    #[cfg(target_os = "windows")]
+    {
+        let text = windows_impl::read_clipboard_unicode_win()?;
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut cb = Clipboard::new().ok()?;
+        let text = cb.get_text().ok()?;
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
     }
 }
 
@@ -53,7 +67,7 @@ pub fn replace_selected_text(replacement: &str) -> bool {
 }
 
 // ============================================================================
-// WINDOWS IMPLEMENTATION
+// WINDOWS IMPLEMENTATION (Direct Win32 Clipboard + Staged SendInput)
 // ============================================================================
 #[cfg(target_os = "windows")]
 mod windows_impl {
@@ -62,21 +76,22 @@ mod windows_impl {
     use std::mem::size_of;
     use std::os::windows::ffi::OsStringExt;
     use std::ptr::null_mut;
+    use std::sync::OnceLock;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
-        RegisterClipboardFormatW, SetClipboardData,
+        CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+        IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{
-        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_KEYUP, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
-        VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
+        KEYEVENTF_KEYUP, VK_C, VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+        VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowThreadProcessId,
@@ -141,15 +156,31 @@ mod windows_impl {
         }
     }
 
+    #[inline]
     unsafe fn is_vk_down(vk: u16) -> bool {
         (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0
     }
 
+    #[inline]
+    unsafe fn send_inputs(slice: &[INPUT]) {
+        if !slice.is_empty() {
+            SendInput(
+                slice.len() as u32,
+                slice.as_ptr(),
+                size_of::<INPUT>() as i32,
+            );
+        }
+    }
+
+    /// Sends a clean, reliable `Ctrl + <letter>` sequence:
+    /// 1. Waits until left mouse button (`VK_LBUTTON`) and conflicting modifiers (`Alt`/`Shift`/`Win`) are released.
+    /// 2. Holds `VK_LCONTROL` across a brief 5ms window around `WM_KEYDOWN` so apps checking
+    ///    asynchronous `GetAsyncKeyState(VK_CONTROL)` (Chromium, Electron, Office, PDF viewers) never miss `Ctrl`.
     fn send_clean_ctrl_combo(vk_letter: u16) {
         unsafe {
-            // Wait up to ~320ms for physical Alt/Shift/Win release after shortcut press (e.g. Alt+Q, Ctrl+Shift+T)
-            for _ in 0..26 {
-                let any_mod = is_vk_down(VK_MENU)
+            for _ in 0..45 {
+                let blocking = is_vk_down(VK_LBUTTON)
+                    || is_vk_down(VK_MENU)
                     || is_vk_down(VK_LMENU)
                     || is_vk_down(VK_RMENU)
                     || is_vk_down(VK_SHIFT)
@@ -157,13 +188,13 @@ mod windows_impl {
                     || is_vk_down(VK_RSHIFT)
                     || is_vk_down(VK_LWIN)
                     || is_vk_down(VK_RWIN);
-                if !any_mod {
+                if !blocking {
                     break;
                 }
-                thread::sleep(Duration::from_millis(12));
+                thread::sleep(Duration::from_millis(5));
             }
 
-            let mut inputs: Vec<INPUT> = Vec::with_capacity(12);
+            let mut clear_mods: Vec<INPUT> = Vec::with_capacity(9);
             for &mod_vk in &[
                 VK_LMENU,
                 VK_RMENU,
@@ -176,29 +207,80 @@ mod windows_impl {
                 VK_RCONTROL,
             ] {
                 if is_vk_down(mod_vk) {
-                    inputs.push(make_key_input(mod_vk, true));
+                    clear_mods.push(make_key_input(mod_vk, true));
                 }
             }
+            send_inputs(&clear_mods);
 
-            inputs.push(make_key_input(VK_LCONTROL, false));
-            inputs.push(make_key_input(vk_letter, false));
-            inputs.push(make_key_input(vk_letter, true));
-            inputs.push(make_key_input(VK_LCONTROL, true));
+            // Stage 1: Press Ctrl
+            send_inputs(&[make_key_input(VK_LCONTROL, false)]);
+            thread::sleep(Duration::from_millis(4));
+
+            // Stage 2: Tap target key while Ctrl remains physically depressed
+            send_inputs(&[
+                make_key_input(vk_letter, false),
+                make_key_input(vk_letter, true),
+            ]);
+            thread::sleep(Duration::from_millis(5));
+
+            // Stage 3: Release Ctrl cleanly
+            let mut up_ctrl = vec![make_key_input(VK_LCONTROL, true)];
             if is_vk_down(VK_CONTROL) {
-                inputs.push(make_key_input(VK_CONTROL, true));
+                up_ctrl.push(make_key_input(VK_CONTROL, true));
             }
-
-            SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
-                size_of::<INPUT>() as i32,
-            );
+            send_inputs(&up_ctrl);
         }
     }
 
-    fn set_clipboard_silent_win(text: Option<&str>) {
+    pub fn read_clipboard_unicode_win() -> Option<String> {
         unsafe {
-            for _ in 0..4 {
+            if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+                return None;
+            }
+            for _ in 0..6 {
+                if OpenClipboard(null_mut()) != 0 {
+                    let mut result = None;
+                    let hmem = GetClipboardData(CF_UNICODETEXT);
+                    if !hmem.is_null() {
+                        let ptr = GlobalLock(hmem) as *const u16;
+                        if !ptr.is_null() {
+                            let max_u16 = GlobalSize(hmem) / 2;
+                            if max_u16 > 0 {
+                                let slice = std::slice::from_raw_parts(ptr, max_u16);
+                                let len = slice.iter().position(|&c| c == 0).unwrap_or(max_u16);
+                                result = Some(String::from_utf16_lossy(&slice[..len]));
+                            }
+                            GlobalUnlock(hmem);
+                        }
+                    }
+                    CloseClipboard();
+                    return result;
+                }
+                thread::sleep(Duration::from_millis(3));
+            }
+            None
+        }
+    }
+
+    fn privacy_clipboard_formats() -> (u32, u32, u32) {
+        static FMTS: OnceLock<(u32, u32, u32)> = OnceLock::new();
+        *FMTS.get_or_init(|| unsafe {
+            let reg = |name: &str| -> u32 {
+                let wide: Vec<u16> = name.encode_utf16().collect();
+                RegisterClipboardFormatW(wide.as_ptr())
+            };
+            (
+                reg("ExcludeClipboardContentFromMonitorProcessing\0"),
+                reg("CanIncludeInClipboardHistory\0"),
+                reg("CanUploadToCloudClipboard\0"),
+            )
+        })
+    }
+
+    fn set_clipboard_silent_win(text: Option<&str>) {
+        let (fmt_exclude, fmt_hist, fmt_cloud) = privacy_clipboard_formats();
+        unsafe {
+            for _ in 0..5 {
                 if OpenClipboard(null_mut()) != 0 {
                     EmptyClipboard();
 
@@ -219,22 +301,20 @@ mod windows_impl {
                         }
                     }
 
-                    // Exclude from Windows Win+V Clipboard History and Cloud Clipboard
-                    set_dword_format("ExcludeClipboardContentFromMonitorProcessing\0", 1);
-                    set_dword_format("CanIncludeInClipboardHistory\0", 0);
-                    set_dword_format("CanUploadToCloudClipboard\0", 0);
+                    // Exclude from Windows Win+V Clipboard History and Cloud Sync
+                    set_dword_fmt_id(fmt_exclude, 1);
+                    set_dword_fmt_id(fmt_hist, 0);
+                    set_dword_fmt_id(fmt_cloud, 0);
 
                     CloseClipboard();
                     break;
                 }
-                thread::sleep(Duration::from_millis(12));
+                thread::sleep(Duration::from_millis(4));
             }
         }
     }
 
-    unsafe fn set_dword_format(name_nul: &str, val: u32) {
-        let wide_name: Vec<u16> = name_nul.encode_utf16().collect();
-        let fmt = RegisterClipboardFormatW(wide_name.as_ptr());
+    unsafe fn set_dword_fmt_id(fmt: u32, val: u32) {
         if fmt != 0 {
             let hmem = GlobalAlloc(GMEM_MOVEABLE, size_of::<u32>());
             if !hmem.is_null() {
@@ -248,32 +328,40 @@ mod windows_impl {
         }
     }
 
+    fn wait_clipboard_change(seq_before: u32, polls: usize) -> bool {
+        for _ in 0..polls {
+            if unsafe { GetClipboardSequenceNumber() } != seq_before {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(3));
+        }
+        unsafe { GetClipboardSequenceNumber() != seq_before }
+    }
+
     pub fn capture_selected_text_win() -> Option<String> {
         if is_foreground_terminal() {
             return None;
         }
 
-        let backup = Clipboard::new().ok().and_then(|mut c| c.get_text().ok());
+        let backup = read_clipboard_unicode_win();
         let seq_before = unsafe { GetClipboardSequenceNumber() };
 
+        // Attempt 1: Fast 3ms-granularity poll (~85ms max, typically finishes in ~10-15ms)
         send_clean_ctrl_combo(VK_C);
+        let mut changed = wait_clipboard_change(seq_before, 28);
 
-        let mut changed = false;
-        for _ in 0..22 {
-            thread::sleep(Duration::from_millis(12));
-            if unsafe { GetClipboardSequenceNumber() } != seq_before {
-                changed = true;
-                break;
-            }
+        // Attempt 2: Automatic single retry if a busy renderer/PDF viewer missed the first keystroke
+        if !changed {
+            let seq_retry = unsafe { GetClipboardSequenceNumber() };
+            send_clean_ctrl_combo(VK_C);
+            changed = wait_clipboard_change(seq_retry, 30);
         }
 
         if !changed {
             return None;
         }
 
-        thread::sleep(Duration::from_millis(14));
-
-        let captured = Clipboard::new().ok().and_then(|mut c| c.get_text().ok());
+        let captured = read_clipboard_unicode_win();
         set_clipboard_silent_win(backup.as_deref());
 
         let cleaned = captured?
@@ -291,11 +379,11 @@ mod windows_impl {
         if is_foreground_terminal() {
             return false;
         }
-        let backup = Clipboard::new().ok().and_then(|mut c| c.get_text().ok());
+        let backup = read_clipboard_unicode_win();
         set_clipboard_silent_win(Some(replacement));
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(16));
         send_clean_ctrl_combo(VK_V);
-        thread::sleep(Duration::from_millis(75));
+        thread::sleep(Duration::from_millis(60));
         set_clipboard_silent_win(backup.as_deref());
         true
     }
@@ -341,7 +429,7 @@ mod macos_impl {
             ])
             .output();
 
-        thread::sleep(Duration::from_millis(90));
+        thread::sleep(Duration::from_millis(70));
         let captured = cb.get_text().ok();
 
         if let Some(old) = backup {
@@ -367,14 +455,14 @@ mod macos_impl {
         if cb.set_text(replacement.to_string()).is_err() {
             return false;
         }
-        thread::sleep(Duration::from_millis(30));
+        thread::sleep(Duration::from_millis(25));
         let _ = Command::new("osascript")
             .args([
                 "-e",
                 "tell application \"System Events\" to keystroke \"v\" using command down",
             ])
             .output();
-        thread::sleep(Duration::from_millis(80));
+        thread::sleep(Duration::from_millis(70));
         if let Some(old) = backup {
             let _ = cb.set_text(old);
         }
@@ -424,7 +512,7 @@ mod linux_impl {
             return None;
         }
 
-        thread::sleep(Duration::from_millis(80));
+        thread::sleep(Duration::from_millis(65));
         let captured = cb.get_text().ok();
         if let Some(old) = backup {
             let _ = cb.set_text(old);
@@ -446,7 +534,7 @@ mod linux_impl {
         if cb.set_text(replacement.to_string()).is_err() {
             return false;
         }
-        thread::sleep(Duration::from_millis(30));
+        thread::sleep(Duration::from_millis(25));
 
         let pasted = Command::new("xdotool")
             .args(["key", "--clearmodifiers", "ctrl+v"])
@@ -459,7 +547,7 @@ mod linux_impl {
                 .map(|s| s.success())
                 .unwrap_or(false);
 
-        thread::sleep(Duration::from_millis(80));
+        thread::sleep(Duration::from_millis(70));
         if let Some(old) = backup {
             let _ = cb.set_text(old);
         }

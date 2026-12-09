@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #0f172a;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  .wrap {
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .badge-logo {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    color: #2563eb;
+    font-weight: 700;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .title {
+    font-size: 15px;
+    font-weight: 700;
+    color: #0f172a;
+    line-height: 1.25;
+  }
+  .subtitle {
+    font-size: 12px;
+    color: #64748b;
+    margin-top: 2px;
+  }
+  .field-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+    margin-bottom: 6px;
+  }
+  .path-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .path-input {
+    flex: 1;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #f8fafc;
+    color: #0f172a;
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+  }
+  .path-input:focus {
+    border-color: #2563eb;
+    background: #ffffff;
+  }
+  .btn-browse {
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-browse:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+  }
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: #334155;
+    cursor: pointer;
+  }
+  .check-row input {
+    width: 15px;
+    height: 15px;
+    accent-color: #2563eb;
+    cursor: pointer;
+  }
+  .hint {
+    font-size: 11.5px;
+    color: #64748b;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 8px 10px;
+    line-height: 1.45;
+  }
+  .footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 2px;
+  }
+  .btn-primary {
+    height: 34px;
+    padding: 0 16px;
+    border-radius: 8px;
+    border: none;
+    background: #2563eb;
+    color: #ffffff;
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+  }
+  .btn-primary:hover {
+    background: #1d4ed8;
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand-row">
+      <div class="badge-logo">VN</div>
+      <div>
+        <div class="title">Thiết lập QuickTranslateVN</div>
+        <div class="subtitle">Chọn nơi lưu sổ tay từ vựng (.md) và tùy chọn khởi động</div>
+      </div>
+    </div>
+
+    <div>
+      <div class="field-label">Đường dẫn lưu sổ tay từ vựng (.md)</div>
+      <div class="path-row">
+        <input id="inpPath" type="text" class="path-input" placeholder="Documents/QuickTranslateVN_Vocab.md" />
+        <button id="btnBrowse" type="button" class="btn-browse">Chọn...</button>
+      </div>
+    </div>
+
+    <label class="check-row">
+      <input id="chkStartup" type="checkbox" checked />
+      <span>Tự động chạy ngầm khi khởi động máy</span>
+    </label>
+
+    <div class="hint">
+      Khi tra từ, bấm biểu tượng <b>Lưu (Bookmark)</b> trên Popup để ghi chú ngắn gọn vào file <code>.md</code> này. Bạn có thể đổi lại đường dẫn bất kỳ lúc nào dưới khay hệ thống.
+    </div>
+
+    <div class="footer">
+      <button id="btnSave" type="button" class="btn-primary">Hoàn tất &amp; Chạy ngầm</button>
+    </div>
+  </div>
+
+  <script>
+    const send = (obj) => window.ipc && window.ipc.postMessage(JSON.stringify(obj));
+    const inpPath = document.getElementById("inpPath");
+    const chkStartup = document.getElementById("chkStartup");
+
+    window.__setSetupState = function (path, startup) {
+      inpPath.value = path || "";
+      chkStartup.checked = Boolean(startup);
+    };
+
+    window.__setSetupPath = function (path) {
+      if (path) inpPath.value = path;
+    };
+
+    document.getElementById("btnBrowse").addEventListener("click", () => {
+      send({ cmd: "setup_browse", path: inpPath.value.trim() });
+    });
+
+    document.getElementById("btnSave").addEventListener("click", () => {
+      send({
+        cmd: "setup_save",
+        path: inpPath.value.trim(),
+        startup: chkStartup.checked
+      });
+    });
+  </script>
+</body>
+</html>

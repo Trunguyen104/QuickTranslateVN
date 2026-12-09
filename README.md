@@ -18,6 +18,10 @@
 
 *(Bạn có thể tự đổi phím tắt `Alt + S` và `Alt + Q` sang bất kỳ tổ hợp phím nào khác ngay trong menu chuột phải dưới System Tray).*
 
+### ✈️ Chế Độ Dịch Offline Tùy Chọn (Tải Thêm Theo Yêu Cầu)
+- File thực thi gốc của ứng dụng luôn giữ mức **siêu nhẹ (~1 MB `.exe`, ~5 MB RAM)**.
+- Khi cần làm việc ở môi trường không có Internet, bạn chỉ cần chuột phải vào biểu tượng khay hệ thống → tích chọn **`Chế độ dịch Offline`**: ứng dụng mới gọi lên GitHub Releases để tải thêm bộ mô hình NMT `EN ↔ VI` lượng tử hóa về máy, ẩn phần phát âm để tối giản giao diện và tự động giải phóng 100% RAM mô hình sau 3 phút không sử dụng.
+
 ---
 
 ## 📥 Tải Về & Hướng Dẫn Mở Nhanh
