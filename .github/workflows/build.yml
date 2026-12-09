@@ -144,7 +144,7 @@ jobs:
           Priority: optional
           Architecture: amd64
           Depends: libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0
-          Recommends: libayatana-appindicator3-1, tesseract-ocr, tesseract-ocr-eng, grim, slurp, wl-clipboard, wtype, xdotool, zenity
+          Recommends: libayatana-appindicator3-1, tesseract-ocr, tesseract-ocr-eng, tesseract-ocr-vie, grim, slurp, wl-clipboard, wtype, xdotool, zenity
           Maintainer: Trunguyen104 <https://github.com/Trunguyen104/QuickTranslateVN>
           Description: Ultra-lightweight system-wide instant text & screen OCR translator
           EOF
@@ -199,7 +199,7 @@ jobs:
           URL: https://trunguyen104.github.io/QuickTranslateVN/
           BuildArch: x86_64
           Requires: gtk3, webkit2gtk4.1
-          Recommends: (libayatana-appindicator-gtk3 or libappindicator-gtk3), tesseract, tesseract-langpack-eng, grim, slurp, wl-clipboard, wtype, xdotool
+          Recommends: (libayatana-appindicator-gtk3 or libappindicator-gtk3), tesseract, tesseract-langpack-eng, tesseract-langpack-vie, grim, slurp, wl-clipboard, wtype, xdotool
 
           %description
           Ultra-lightweight cross-platform system-wide instant text, screen OCR translator, and Markdown vocabulary notebook.

@@ -638,7 +638,7 @@ mod linux_ocr {
         let my_gen = ACTIVE_OCR_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         if !command_exists("tesseract") {
             return Err(
-                "Thiếu công cụ `tesseract` để đọc chữ từ ảnh.\nFedora: sudo dnf install tesseract tesseract-langpack-eng\nUbuntu/Debian: sudo apt install tesseract-ocr"
+                "Thiếu công cụ `tesseract` để đọc chữ từ ảnh.\nFedora: sudo dnf install tesseract tesseract-langpack-eng tesseract-langpack-vie\nUbuntu/Debian: sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-vie"
                     .to_string(),
             );
         }

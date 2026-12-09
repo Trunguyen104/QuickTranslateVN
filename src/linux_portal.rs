@@ -630,7 +630,7 @@ pub fn run_linux_doctor() {
 
     if wayland && !desktop.contains("kde") && !(command_exists("slurp") && command_exists("grim")) {
         println!();
-        println!("Note: For fast Wayland region OCR, install: grim slurp tesseract tesseract-langpack-eng wl-clipboard wtype");
+        println!("Note: For fast Wayland region OCR, install: grim slurp tesseract tesseract-langpack-eng tesseract-langpack-vie wl-clipboard wtype");
     }
 }
 
