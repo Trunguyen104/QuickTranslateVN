@@ -242,20 +242,65 @@ pub fn pick_vocab_note_path_dialog(current: &str, owner_hwnd: isize) -> Option<S
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         let _ = owner_hwnd;
-        let out = Command::new("zenity")
-            .args([
-                "--file-selection",
-                "--save",
-                "--confirm-overwrite",
-                "--title=Chọn nơi lưu sổ tay từ vựng (.md)",
-                &format!("--filename={}", initial.to_string_lossy()),
-            ])
-            .output()
-            .ok()?;
-        if out.status.success() {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
-                return Some(p);
+        let file_name = initial
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| VOCAB_FILENAME.to_string());
+
+        #[cfg(target_os = "linux")]
+        if let Some(chosen) = crate::linux_portal::portal_save_file_dialog(
+            "Chọn nơi lưu sổ tay từ vựng (.md)",
+            &file_name,
+            initial.parent(),
+        ) {
+            return Some(chosen);
+        }
+
+        let init_str = initial.to_string_lossy().to_string();
+        let candidates: [(&str, &[&str]); 3] = [
+            (
+                "zenity",
+                &[
+                    "--file-selection",
+                    "--save",
+                    "--confirm-overwrite",
+                    "--title=Chọn nơi lưu sổ tay từ vựng (.md)",
+                    "--filename",
+                    &init_str,
+                ],
+            ),
+            (
+                "kdialog",
+                &[
+                    "--getsavefilename",
+                    &init_str,
+                    "*.md|Markdown (*.md)",
+                    "--title",
+                    "Chọn nơi lưu sổ tay từ vựng (.md)",
+                ],
+            ),
+            (
+                "yad",
+                &[
+                    "--file",
+                    "--save",
+                    "--confirm-overwrite",
+                    "--title=Chọn nơi lưu sổ tay từ vựng (.md)",
+                    "--filename",
+                    &init_str,
+                ],
+            ),
+        ];
+
+        for (bin, args) in candidates {
+            if let Ok(out) = Command::new(bin).args(args).output() {
+                if out.status.success() {
+                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !p.is_empty() {
+                        return Some(p);
+                    }
+                    return None;
+                }
             }
         }
         None

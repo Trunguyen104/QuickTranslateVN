@@ -15,6 +15,10 @@ fn default_ocr_shortcut() -> String {
     "Alt+S".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub show_floating_badge: bool,
@@ -28,6 +32,8 @@ pub struct AppSettings {
     pub shortcut: String,
     #[serde(default = "default_ocr_shortcut")]
     pub ocr_shortcut: String,
+    #[serde(default = "default_true")]
+    pub linux_auto_shortcuts: bool,
 }
 
 impl Default for AppSettings {
@@ -40,6 +46,7 @@ impl Default for AppSettings {
             vocab_note_path: String::new(),
             shortcut: default_shortcut(),
             ocr_shortcut: default_ocr_shortcut(),
+            linux_auto_shortcuts: true,
         }
     }
 }
@@ -79,6 +86,10 @@ impl AppSettings {
         #[cfg(target_os = "macos")]
         {
             builder.set_use_launch_agent(true);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            builder.set_args(&["--background"]);
         }
         builder.build().ok()
     }

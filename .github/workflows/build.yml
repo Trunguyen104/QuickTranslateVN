@@ -126,9 +126,16 @@ jobs:
           tar -czf QuickTranslateVN-linux-x64.tar.gz -C target/release QuickTranslateVN
 
           DEB_DIR="deb_pkg"
-          mkdir -p "$DEB_DIR/DEBIAN" "$DEB_DIR/usr/bin" "$DEB_DIR/usr/share/applications"
+          mkdir -p "$DEB_DIR/DEBIAN" "$DEB_DIR/usr/bin" "$DEB_DIR/usr/share/applications" "$DEB_DIR/usr/share/icons/hicolor/scalable/apps"
           cp target/release/QuickTranslateVN "$DEB_DIR/usr/bin/quick-translate-vn"
           chmod 755 "$DEB_DIR/usr/bin/quick-translate-vn"
+
+          cat > "$DEB_DIR/usr/share/icons/hicolor/scalable/apps/quick-translate-vn.svg" << 'EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <rect x="4" y="4" width="56" height="56" rx="14" fill="#ffffff" stroke="#2563eb" stroke-width="4.5"/>
+            <text x="32" y="40" text-anchor="middle" font-family="sans-serif" font-size="24" font-weight="800" fill="#2563eb">VN</text>
+          </svg>
+          EOF
 
           cat > "$DEB_DIR/DEBIAN/control" << EOF
           Package: quick-translate-vn
@@ -136,6 +143,8 @@ jobs:
           Section: utils
           Priority: optional
           Architecture: amd64
+          Depends: libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0
+          Recommends: libayatana-appindicator3-1, tesseract-ocr, tesseract-ocr-eng, tesseract-ocr-vie, grim, slurp, wl-clipboard, wtype, xdotool, zenity
           Maintainer: Trunguyen104 <https://github.com/Trunguyen104/QuickTranslateVN>
           Description: Ultra-lightweight system-wide instant text & screen OCR translator
           EOF
@@ -145,10 +154,36 @@ jobs:
           Name=QuickTranslateVN
           Comment=System-wide instant translator & Markdown vocab notebook
           Exec=/usr/bin/quick-translate-vn
+          Icon=quick-translate-vn
+          StartupWMClass=quick-translate-vn
           Terminal=false
           Type=Application
           Categories=Utility;
           EOF
+
+          sed 's/^          //' > "$DEB_DIR/DEBIAN/prerm" << 'EOF'
+          #!/bin/sh
+          set -e
+          if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+            if [ -x /usr/bin/quick-translate-vn ]; then
+              while IFS=: read -r uname _ uid _ _ home shell; do
+                [ "$uid" -ge 1000 ] && [ "$uid" -lt 65534 ] || continue
+                [ -d "$home" ] || continue
+                case "$shell" in *nologin|*false) continue ;; esac
+                run_dir="/run/user/$uid"
+                if [ -S "$run_dir/bus" ]; then
+                  su -s /bin/sh "$uname" -c "HOME='$home' XDG_RUNTIME_DIR='$run_dir' DBUS_SESSION_BUS_ADDRESS='unix:path=$run_dir/bus' /usr/bin/quick-translate-vn --quit >/dev/null 2>&1 || true"
+                  su -s /bin/sh "$uname" -c "HOME='$home' XDG_RUNTIME_DIR='$run_dir' DBUS_SESSION_BUS_ADDRESS='unix:path=$run_dir/bus' /usr/bin/quick-translate-vn --unregister-shortcuts >/dev/null 2>&1 || true"
+                else
+                  su -s /bin/sh "$uname" -c "HOME='$home' /usr/bin/quick-translate-vn --unregister-shortcuts >/dev/null 2>&1 || true"
+                fi
+                rm -f "$home/.config/autostart/QuickTranslateVN.desktop" 2>/dev/null || true
+              done < /etc/passwd
+            fi
+          fi
+          exit 0
+          EOF
+          chmod 755 "$DEB_DIR/DEBIAN/prerm"
 
           dpkg-deb --build "$DEB_DIR" "QuickTranslateVN_${{ env.APP_VERSION }}_amd64.deb"
 
@@ -164,19 +199,42 @@ jobs:
           URL: https://trunguyen104.github.io/QuickTranslateVN/
           BuildArch: x86_64
           Requires: gtk3, webkit2gtk4.1
+          Recommends: (libayatana-appindicator-gtk3 or libappindicator-gtk3), tesseract, tesseract-langpack-eng, tesseract-langpack-vie, grim, slurp, wl-clipboard, wtype, xdotool
 
           %description
           Ultra-lightweight cross-platform system-wide instant text, screen OCR translator, and Markdown vocabulary notebook.
 
           %install
-          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/applications
+          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/applications %{buildroot}/usr/share/icons/hicolor/scalable/apps
           cp ${{ github.workspace }}/target/release/QuickTranslateVN %{buildroot}/usr/bin/quick-translate-vn
           chmod 755 %{buildroot}/usr/bin/quick-translate-vn
           cp ${{ github.workspace }}/deb_pkg/usr/share/applications/quick-translate-vn.desktop %{buildroot}/usr/share/applications/quick-translate-vn.desktop
+          cp ${{ github.workspace }}/deb_pkg/usr/share/icons/hicolor/scalable/apps/quick-translate-vn.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/quick-translate-vn.svg
 
           %files
           /usr/bin/quick-translate-vn
           /usr/share/applications/quick-translate-vn.desktop
+          /usr/share/icons/hicolor/scalable/apps/quick-translate-vn.svg
+          EOF
+
+          sed 's/^          //' >> "$HOME/rpmbuild/SPECS/quick-translate-vn.spec" << 'EOF'
+
+          %preun
+          if [ "$1" -eq 0 ] && [ -x /usr/bin/quick-translate-vn ]; then
+            while IFS=: read -r uname _ uid _ _ home shell; do
+              [ "$uid" -ge 1000 ] && [ "$uid" -lt 65534 ] || continue
+              [ -d "$home" ] || continue
+              case "$shell" in *nologin|*false) continue ;; esac
+              run_dir="/run/user/$uid"
+              if [ -S "$run_dir/bus" ]; then
+                su -s /bin/sh "$uname" -c "HOME='$home' XDG_RUNTIME_DIR='$run_dir' DBUS_SESSION_BUS_ADDRESS='unix:path=$run_dir/bus' /usr/bin/quick-translate-vn --quit >/dev/null 2>&1 || true"
+                su -s /bin/sh "$uname" -c "HOME='$home' XDG_RUNTIME_DIR='$run_dir' DBUS_SESSION_BUS_ADDRESS='unix:path=$run_dir/bus' /usr/bin/quick-translate-vn --unregister-shortcuts >/dev/null 2>&1 || true"
+              else
+                su -s /bin/sh "$uname" -c "HOME='$home' /usr/bin/quick-translate-vn --unregister-shortcuts >/dev/null 2>&1 || true"
+              fi
+              rm -f "$home/.config/autostart/QuickTranslateVN.desktop" 2>/dev/null || true
+            done < /etc/passwd
+          fi
           EOF
 
           rpmbuild -bb "$HOME/rpmbuild/SPECS/quick-translate-vn.spec"

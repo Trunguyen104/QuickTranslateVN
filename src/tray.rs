@@ -15,6 +15,7 @@ use crate::settings::AppSettings;
 use crate::shortcut::{format_shortcut_label, parse_shortcut};
 
 pub enum TrayAction {
+    ShowControlPanel,
     TriggerOcrNow,
     OpenVocabNote,
     ChangeVocabPath,
@@ -25,6 +26,8 @@ pub enum TrayAction {
     ToggleBadge(bool),
     ToggleDoubleCopy(bool),
     ToggleStartup(bool),
+    #[cfg(target_os = "linux")]
+    ToggleLinuxAutoShortcuts(bool),
     Quit,
 }
 
@@ -43,7 +46,10 @@ pub struct TrayController {
     pub item_badge: CheckMenuItem,
     pub item_dbl_copy: CheckMenuItem,
     pub item_startup: CheckMenuItem,
+    #[cfg(target_os = "linux")]
+    pub item_linux_auto_sc: CheckMenuItem,
 
+    id_show_panel: MenuId,
     id_ocr_now: MenuId,
     id_open_vocab: MenuId,
     id_change_vocab: MenuId,
@@ -54,12 +60,22 @@ pub struct TrayController {
     id_badge: MenuId,
     id_dbl_copy: MenuId,
     id_startup: MenuId,
+    #[cfg(target_os = "linux")]
+    id_linux_auto_sc: MenuId,
     id_quit: MenuId,
 }
 
 impl TrayController {
     pub fn new(settings: &AppSettings, proxy: EventLoopProxy<UserEvent>) -> Self {
+        #[cfg(target_os = "linux")]
+        let hotkey_manager = if crate::linux_portal::uses_x11_gdk_backend() {
+            GlobalHotKeyManager::new().ok()
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
         let hotkey_manager = GlobalHotKeyManager::new().ok();
+
         let active_sel_id = Arc::new(AtomicU32::new(0));
         let active_ocr_id = Arc::new(AtomicU32::new(0));
 
@@ -97,6 +113,7 @@ impl TrayController {
         let sel_lbl = format_shortcut_label(&settings.shortcut);
 
         let tray_menu = Menu::new();
+        let item_show_panel = MenuItem::new("Bảng điều khiển & Trạng thái...", true, None);
         let item_ocr_now = MenuItem::new(
             format!("Chụp vùng màn hình dịch OCR ({})", ocr_lbl),
             true,
@@ -125,6 +142,19 @@ impl TrayController {
         let _ = shortcut_submenu.append(&item_change_sel_sc);
         let _ = shortcut_submenu.append(&PredefinedMenuItem::separator());
         let _ = shortcut_submenu.append(&item_reset_sc);
+
+        #[cfg(target_os = "linux")]
+        let item_linux_auto_sc = CheckMenuItem::new(
+            "Tự động cài phím tắt hệ thống (Wayland)",
+            true,
+            settings.linux_auto_shortcuts,
+            None,
+        );
+        #[cfg(target_os = "linux")]
+        if crate::linux_portal::is_wayland() {
+            let _ = shortcut_submenu.append(&PredefinedMenuItem::separator());
+            let _ = shortcut_submenu.append(&item_linux_auto_sc);
+        }
 
         let pack_installed = is_offline_pack_installed();
         let offline_label = if pack_installed {
@@ -159,6 +189,8 @@ impl TrayController {
         );
         let item_quit = MenuItem::new("Thoát", true, None);
 
+        let _ = tray_menu.append(&item_show_panel);
+        let _ = tray_menu.append(&PredefinedMenuItem::separator());
         let _ = tray_menu.append(&item_ocr_now);
         let _ = tray_menu.append(&vocab_submenu);
         let _ = tray_menu.append(&shortcut_submenu);
@@ -176,16 +208,28 @@ impl TrayController {
         } else {
             ""
         };
-        let tray_icon = TrayIconBuilder::new()
-            .with_menu(Box::new(tray_menu))
-            .with_tooltip(format!(
-                "QuickTranslateVN{} — OCR: {} | Dịch chọn: {}",
-                mode_suffix, ocr_lbl, sel_lbl
-            ))
-            .with_icon(build_tray_icon())
-            .build()
-            .ok();
 
+        #[cfg(target_os = "linux")]
+        let can_build_tray = crate::linux_portal::has_appindicator_library();
+        #[cfg(not(target_os = "linux"))]
+        let can_build_tray = true;
+
+        let tray_icon = if can_build_tray {
+            TrayIconBuilder::new()
+                .with_id("quick-translate-vn")
+                .with_menu(Box::new(tray_menu))
+                .with_tooltip(format!(
+                    "QuickTranslateVN{} — OCR: {} | Dịch chọn: {}",
+                    mode_suffix, ocr_lbl, sel_lbl
+                ))
+                .with_icon(build_tray_icon())
+                .build()
+                .ok()
+        } else {
+            None
+        };
+
+        let id_show_panel = item_show_panel.id().clone();
         let id_ocr_now = item_ocr_now.id().clone();
         let id_open_vocab = item_open_vocab.id().clone();
         let id_change_vocab = item_change_vocab.id().clone();
@@ -196,6 +240,8 @@ impl TrayController {
         let id_badge = item_badge.id().clone();
         let id_dbl_copy = item_dbl_copy.id().clone();
         let id_startup = item_startup.id().clone();
+        #[cfg(target_os = "linux")]
+        let id_linux_auto_sc = item_linux_auto_sc.id().clone();
         let id_quit = item_quit.id().clone();
 
         Self {
@@ -212,6 +258,9 @@ impl TrayController {
             item_badge,
             item_dbl_copy,
             item_startup,
+            #[cfg(target_os = "linux")]
+            item_linux_auto_sc,
+            id_show_panel,
             id_ocr_now,
             id_open_vocab,
             id_change_vocab,
@@ -222,12 +271,20 @@ impl TrayController {
             id_badge,
             id_dbl_copy,
             id_startup,
+            #[cfg(target_os = "linux")]
+            id_linux_auto_sc,
             id_quit,
         }
     }
 
+    pub fn has_tray_icon(&self) -> bool {
+        self._tray_icon.is_some()
+    }
+
     pub fn map_menu_click(&self, id: &MenuId) -> Option<TrayAction> {
-        if id == &self.id_ocr_now {
+        if id == &self.id_show_panel {
+            Some(TrayAction::ShowControlPanel)
+        } else if id == &self.id_ocr_now {
             Some(TrayAction::TriggerOcrNow)
         } else if id == &self.id_open_vocab {
             Some(TrayAction::OpenVocabNote)
@@ -249,10 +306,18 @@ impl TrayController {
             ))
         } else if id == &self.id_startup {
             Some(TrayAction::ToggleStartup(self.item_startup.is_checked()))
-        } else if id == &self.id_quit {
-            Some(TrayAction::Quit)
         } else {
-            None
+            #[cfg(target_os = "linux")]
+            if id == &self.id_linux_auto_sc {
+                return Some(TrayAction::ToggleLinuxAutoShortcuts(
+                    self.item_linux_auto_sc.is_checked(),
+                ));
+            }
+            if id == &self.id_quit {
+                Some(TrayAction::Quit)
+            } else {
+                None
+            }
         }
     }
 

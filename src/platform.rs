@@ -1,14 +1,68 @@
-//! Zero-dependency OS utilities: single-instance guard, standard config/cache directories,
-//! and RFC-3986 URL percent-encoding.
+//! Zero-dependency OS utilities: single-instance guard, Unix IPC socket, standard config/cache
+//! directories, and RFC-3986 URL percent-encoding.
 
 use std::path::PathBuf;
+
+/// Returns per-user Unix domain socket path for single-instance & CLI IPC on Linux/macOS.
+#[cfg(not(target_os = "windows"))]
+pub fn ipc_socket_path() -> PathBuf {
+    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(runtime_dir).join("quick-translate-vn.sock");
+    }
+    let user_raw = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "user".to_string());
+    let user_clean: String = user_raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    std::env::temp_dir().join(format!("quick-translate-vn-{}.sock", user_clean))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn try_send_ipc_command(cmd: &str) -> bool {
+    send_ipc_command_at(&ipc_socket_path(), cmd)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn send_ipc_command_at(sock_path: &std::path::Path, cmd: &str) -> bool {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let Ok(mut stream) = UnixStream::connect(sock_path) else {
+        return false;
+    };
+    let timeout = Some(Duration::from_secs(1));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+
+    if writeln!(stream, "{}", cmd).is_err() || stream.flush().is_err() {
+        return false;
+    }
+
+    let mut resp = String::new();
+    let mut reader = BufReader::new(stream);
+    if reader.read_line(&mut resp).is_err() {
+        return false;
+    }
+    resp.trim() == "OK"
+}
 
 /// Ensures only a single instance of QuickTranslateVN runs per user session.
 pub struct SingleInstanceGuard {
     #[cfg(target_os = "windows")]
     handle: windows_sys::Win32::Foundation::HANDLE,
     #[cfg(not(target_os = "windows"))]
-    lock_path: PathBuf,
+    sock_path: PathBuf,
+    #[cfg(not(target_os = "windows"))]
+    listener: Option<std::os::unix::net::UnixListener>,
 }
 
 impl SingleInstanceGuard {
@@ -35,35 +89,95 @@ impl SingleInstanceGuard {
 
         #[cfg(not(target_os = "windows"))]
         {
-            use std::fs::OpenOptions;
-            use std::io::Write;
-
-            let lock_path = std::env::temp_dir().join("quick-translate-vn.lock");
-            if let Ok(existing_pid_str) = std::fs::read_to_string(&lock_path) {
-                if let Ok(pid) = existing_pid_str.trim().parse::<u32>() {
-                    // Check if process is still alive via `kill -0 <pid>`
-                    let alive = std::process::Command::new("kill")
-                        .args(["-0", &pid.to_string()])
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
-                    if alive {
-                        return None;
-                    }
-                }
-            }
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&lock_path)
-                .ok()?;
-            let _ = writeln!(f, "{}", std::process::id());
-            Some(Self { lock_path })
+            Self::try_acquire_at(ipc_socket_path())
         }
     }
+
+    #[cfg(not(target_os = "windows"))]
+    fn try_acquire_at(sock_path: PathBuf) -> Option<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        if let Some(parent) = sock_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+
+        if UnixStream::connect(&sock_path).is_ok() {
+            return None;
+        }
+
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).ok()?;
+        let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+        Some(Self {
+            sock_path,
+            listener: Some(listener),
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn take_ipc_listener(&mut self) -> Option<std::os::unix::net::UnixListener> {
+        self.listener.take()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn start_ipc_listener(
+    listener: std::os::unix::net::UnixListener,
+    proxy: tao::event_loop::EventLoopProxy<crate::hooks::UserEvent>,
+) {
+    use crate::hooks::UserEvent;
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::Duration;
+
+    std::thread::Builder::new()
+        .name("qtvn-unix-ipc".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                let Ok(n) = reader.read_line(&mut line) else {
+                    continue;
+                };
+                if n == 0 {
+                    continue;
+                }
+                let reply = match line.trim() {
+                    "PING" => "OK\n",
+                    "OCR" => {
+                        let _ = proxy.send_event(UserEvent::HotkeyOcr);
+                        "OK\n"
+                    }
+                    "TRANSLATE" => {
+                        let _ = proxy.send_event(UserEvent::HotkeyTranslate);
+                        "OK\n"
+                    }
+                    "CLIPBOARD" => {
+                        let _ = proxy.send_event(UserEvent::TranslateClipboard);
+                        "OK\n"
+                    }
+                    "OPEN_VOCAB" => {
+                        let _ = proxy.send_event(UserEvent::OpenVocab);
+                        "OK\n"
+                    }
+                    "SHOW_PANEL" => {
+                        let _ = proxy.send_event(UserEvent::ShowControlPanel);
+                        "OK\n"
+                    }
+                    "QUIT" => {
+                        let _ = proxy.send_event(UserEvent::QuitRequested);
+                        "OK\n"
+                    }
+                    _ => "ERR\n",
+                };
+                let mut writer = stream;
+                let _ = writer.write_all(reply.as_bytes());
+                let _ = writer.flush();
+            }
+        })
+        .ok();
 }
 
 impl Drop for SingleInstanceGuard {
@@ -76,7 +190,7 @@ impl Drop for SingleInstanceGuard {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = std::fs::remove_file(&self.lock_path);
+            let _ = std::fs::remove_file(&self.sock_path);
         }
     }
 }
@@ -209,5 +323,47 @@ mod tests {
         assert_eq!(percent_encode("hello world"), "hello%20world");
         assert_eq!(percent_encode("A&B=C"), "A%26B%3DC");
         assert_eq!(percent_encode("Xin chào"), "Xin%20ch%C3%A0o");
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn unix_ipc_socket_roundtrip_and_stale_recovery() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let sock_path =
+            std::env::temp_dir().join(format!("qtvn_test_ipc_{}.sock", std::process::id()));
+        // Simulate stale socket file left by a crashed process
+        let _ = std::fs::write(&sock_path, b"stale");
+
+        let mut guard = SingleInstanceGuard::try_acquire_at(sock_path.clone())
+            .expect("should recover stale socket and bind");
+        assert!(SingleInstanceGuard::try_acquire_at(sock_path.clone()).is_none());
+
+        let listener = guard.take_ipc_listener().expect("listener available");
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(&stream);
+                let mut cmd = String::new();
+                if reader.read_line(&mut cmd).unwrap_or(0) == 0 {
+                    continue;
+                }
+                seen.push(cmd.trim().to_string());
+                let mut writer = stream;
+                writer.write_all(b"OK\n").unwrap();
+                writer.flush().unwrap();
+                if seen.len() == 2 {
+                    break;
+                }
+            }
+            seen
+        });
+
+        assert!(send_ipc_command_at(&sock_path, "OCR"));
+        assert!(send_ipc_command_at(&sock_path, "SHOW_PANEL"));
+        let received = handle.join().unwrap();
+        assert_eq!(received, vec!["OCR".to_string(), "SHOW_PANEL".to_string()]);
+        drop(guard);
+        assert!(!sock_path.exists());
     }
 }

@@ -18,8 +18,20 @@ pub fn read_current_clipboard() -> Option<String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let mut cb = Clipboard::new().ok()?;
-        let text = cb.get_text().ok()?;
+        let text = Clipboard::new()
+            .ok()
+            .and_then(|mut cb| cb.get_text().ok())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                #[cfg(target_os = "linux")]
+                {
+                    linux_impl::wl_paste(false)
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    None
+                }
+            })?;
         let trimmed = text.trim().to_string();
         if trimmed.is_empty() {
             None
@@ -471,52 +483,148 @@ mod macos_impl {
 }
 
 // ============================================================================
-// LINUX IMPLEMENTATION (Primary Selection + X11/Wayland Fallback)
+// LINUX IMPLEMENTATION (Primary Selection + Wayland/X11 Fallback)
 // ============================================================================
 #[cfg(target_os = "linux")]
 mod linux_impl {
     use super::*;
+    use crate::linux_portal::{command_exists, is_wayland};
     use arboard::{GetExtLinux, LinuxClipboardKind};
-    use std::process::Command;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
 
-    pub fn capture_selected_text_linux() -> Option<String> {
-        let mut cb = Clipboard::new().ok()?;
-
-        // 1. Native X11/Wayland Primary Selection (zero keystrokes, zero clipboard pollution!)
-        if let Ok(primary) = cb.get().clipboard(LinuxClipboardKind::Primary).text() {
-            let t = primary.trim().to_string();
-            if !t.is_empty() {
-                return Some(t);
-            }
+    pub(super) fn wl_paste(primary: bool) -> Option<String> {
+        if !is_wayland() || !command_exists("wl-paste") {
+            return None;
         }
+        let mut cmd = Command::new("wl-paste");
+        if primary {
+            cmd.arg("--primary");
+        }
+        cmd.arg("--no-newline");
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).to_string();
+        if s.trim().is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
 
-        // 2. Fallback to simulated Ctrl+C via xdotool (X11) or wtype (Wayland)
-        let backup = cb.get_text().ok();
-        let _ = cb.set_text(String::new());
-
-        let copied = Command::new("xdotool")
-            .args(["key", "--clearmodifiers", "ctrl+c"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-            || Command::new("wtype")
-                .args(["-M", "ctrl", "c", "-m", "ctrl"])
+    fn wl_copy(text: Option<&str>) -> bool {
+        if !is_wayland() || !command_exists("wl-copy") {
+            return false;
+        }
+        match text {
+            Some(val) if !val.is_empty() => {
+                let Ok(mut child) = Command::new("wl-copy").stdin(Stdio::piped()).spawn() else {
+                    return false;
+                };
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(val.as_bytes());
+                }
+                child.wait().map(|s| s.success()).unwrap_or(false)
+            }
+            _ => Command::new("wl-copy")
+                .arg("--clear")
                 .status()
                 .map(|s| s.success())
-                .unwrap_or(false);
+                .unwrap_or(false),
+        }
+    }
 
-        if !copied {
-            if let Some(old) = backup {
-                let _ = cb.set_text(old);
+    fn read_clipboard_linux() -> Option<String> {
+        if let Ok(mut cb) = Clipboard::new() {
+            if let Ok(txt) = cb.get_text() {
+                if !txt.is_empty() {
+                    return Some(txt);
+                }
             }
+        }
+        wl_paste(false)
+    }
+
+    fn write_clipboard_linux(text: &str) -> bool {
+        if let Ok(mut cb) = Clipboard::new() {
+            if cb.set_text(text.to_string()).is_ok() {
+                return true;
+            }
+        }
+        wl_copy(Some(text))
+    }
+
+    fn restore_clipboard_linux(backup: Option<String>) {
+        if let Some(old) = backup {
+            let _ = write_clipboard_linux(&old);
+        }
+    }
+
+    fn send_ctrl_combo_linux(letter: &str) -> bool {
+        let ydotool_key = if letter == "c" {
+            ["key", "29:1", "46:1", "46:0", "29:0"]
+        } else {
+            ["key", "29:1", "47:1", "47:0", "29:0"]
+        };
+
+        if is_wayland() {
+            (command_exists("wtype")
+                && Command::new("wtype")
+                    .args(["-M", "ctrl", letter, "-m", "ctrl"])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false))
+                || (command_exists("ydotool")
+                    && Command::new("ydotool")
+                        .args(ydotool_key)
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false))
+        } else {
+            let xdo_combo = format!("ctrl+{}", letter);
+            (command_exists("xdotool")
+                && Command::new("xdotool")
+                    .args(["key", "--clearmodifiers", &xdo_combo])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false))
+                || (command_exists("ydotool")
+                    && Command::new("ydotool")
+                        .args(ydotool_key)
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false))
+        }
+    }
+
+    pub fn capture_selected_text_linux() -> Option<String> {
+        // 1. Native X11/Wayland Primary Selection (zero keystrokes, zero clipboard pollution)
+        if let Ok(mut cb) = Clipboard::new() {
+            if let Ok(primary) = cb.get().clipboard(LinuxClipboardKind::Primary).text() {
+                let t = primary.trim().to_string();
+                if !t.is_empty() {
+                    return Some(t);
+                }
+            }
+        }
+        if let Some(primary) = wl_paste(true) {
+            return Some(primary.trim().to_string());
+        }
+
+        // 2. Fallback to simulated Ctrl+C (Wayland: wtype -> ydotool; X11: xdotool -> ydotool)
+        let backup = read_clipboard_linux();
+        let _ = write_clipboard_linux("");
+
+        if !send_ctrl_combo_linux("c") {
+            restore_clipboard_linux(backup);
             return None;
         }
 
         thread::sleep(Duration::from_millis(65));
-        let captured = cb.get_text().ok();
-        if let Some(old) = backup {
-            let _ = cb.set_text(old);
-        }
+        let captured = read_clipboard_linux();
+        restore_clipboard_linux(backup);
 
         let trimmed = captured?.trim().to_string();
         if trimmed.is_empty() {
@@ -527,30 +635,15 @@ mod linux_impl {
     }
 
     pub fn replace_selected_text_linux(replacement: &str) -> bool {
-        let Ok(mut cb) = Clipboard::new() else {
-            return false;
-        };
-        let backup = cb.get_text().ok();
-        if cb.set_text(replacement.to_string()).is_err() {
+        let backup = read_clipboard_linux();
+        if !write_clipboard_linux(replacement) {
             return false;
         }
         thread::sleep(Duration::from_millis(25));
 
-        let pasted = Command::new("xdotool")
-            .args(["key", "--clearmodifiers", "ctrl+v"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-            || Command::new("wtype")
-                .args(["-M", "ctrl", "v", "-m", "ctrl"])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-
+        let pasted = send_ctrl_combo_linux("v");
         thread::sleep(Duration::from_millis(70));
-        if let Some(old) = backup {
-            let _ = cb.set_text(old);
-        }
+        restore_clipboard_linux(backup);
         pasted
     }
 }

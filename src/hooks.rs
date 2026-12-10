@@ -11,6 +11,10 @@ pub enum UserEvent {
     },
     HotkeyTranslate,
     HotkeyOcr,
+    TranslateClipboard,
+    OpenVocab,
+    ShowControlPanel,
+    QuitRequested,
     DoubleCopy {
         x: i32,
         y: i32,
@@ -434,6 +438,18 @@ mod unix_hooks {
     }
 
     pub fn spawn_rdev_hooks(proxy: EventLoopProxy<UserEvent>, switches: Arc<HookSwitches>) {
+        #[cfg(target_os = "linux")]
+        {
+            // On native Wayland, `rdev` relies on X11 XRecord and cannot capture global input from
+            // Wayland clients; skip it unless running on X11 or explicitly enabled.
+            if !crate::linux_portal::uses_x11_gdk_backend()
+                && std::env::var_os("QTVN_ENABLE_X11_HOOKS").is_none()
+            {
+                let _ = (proxy, switches);
+                return;
+            }
+        }
+
         std::thread::Builder::new()
             .name("qtvn-rdev-hooks".into())
             .spawn(move || {

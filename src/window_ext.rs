@@ -18,6 +18,7 @@ pub fn build_overlay_window(
     height: f64,
     non_activating: bool,
 ) -> Window {
+    #[allow(unused_mut)]
     let mut wb = WindowBuilder::new()
         .with_title(title)
         .with_inner_size(LogicalSize::new(width, height))
@@ -36,6 +37,22 @@ pub fn build_overlay_window(
     let win = wb
         .build(event_loop)
         .expect("failed to build overlay window");
+
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        use tao::platform::unix::WindowExtUnix;
+        let gtk_win = win.gtk_window();
+        gtk_win.set_skip_taskbar_hint(true);
+        gtk_win.set_skip_pager_hint(true);
+        gtk_win.set_keep_above(true);
+        if title.contains("Popup") {
+            gtk_win.set_type_hint(gdk::WindowTypeHint::Dialog);
+        } else {
+            gtk_win.set_type_hint(gdk::WindowTypeHint::Utility);
+        }
+    }
+
     if non_activating {
         configure_non_activating_window(&win);
     }
@@ -43,17 +60,49 @@ pub fn build_overlay_window(
 }
 
 pub fn build_shortcut_dialog_window(event_loop: &EventLoopWindowTarget<UserEvent>) -> Window {
-    WindowBuilder::new()
+    let win = WindowBuilder::new()
         .with_title("QuickTranslateVN — Đặt phím tắt")
         .with_inner_size(LogicalSize::new(340.0, 178.0))
         .with_resizable(false)
         .with_always_on_top(true)
         .with_visible(false)
         .build(event_loop)
-        .expect("failed to build shortcut recorder window")
+        .expect("failed to build shortcut recorder window");
+
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        use tao::platform::unix::WindowExtUnix;
+        win.gtk_window().set_type_hint(gdk::WindowTypeHint::Dialog);
+    }
+    win
+}
+
+pub fn build_control_panel_window(event_loop: &EventLoopWindowTarget<UserEvent>) -> Window {
+    let win = WindowBuilder::new()
+        .with_title("QuickTranslateVN — Bảng điều khiển")
+        .with_inner_size(LogicalSize::new(372.0, 500.0))
+        .with_resizable(false)
+        .with_visible(false)
+        .build(event_loop)
+        .expect("failed to build control panel window");
+
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        use tao::platform::unix::WindowExtUnix;
+        win.gtk_window().set_type_hint(gdk::WindowTypeHint::Dialog);
+    }
+    win
 }
 
 pub fn center_window_on_primary(window: &Window) {
+    #[cfg(target_os = "linux")]
+    if !crate::linux_portal::uses_x11_gdk_backend() {
+        let _ = window;
+        return;
+    }
+
     if let Some(mon) = window
         .current_monitor()
         .or_else(|| window.primary_monitor())
@@ -97,6 +146,12 @@ pub fn position_window_near(
     offset_dip_x: f64,
     offset_dip_y: f64,
 ) {
+    #[cfg(target_os = "linux")]
+    if !crate::linux_portal::uses_x11_gdk_backend() {
+        let _ = (window, ax, ay, offset_dip_x, offset_dip_y);
+        return;
+    }
+
     let target_monitor = window
         .available_monitors()
         .find(|mon| {
